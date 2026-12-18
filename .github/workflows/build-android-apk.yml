@@ -109,10 +109,39 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
+          package-manager-cache: false
 
       - name: Install web dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { Remove-Item package-lock.json -Force }
+          npm install --legacy-peer-deps --include=optional --no-audit --no-fund
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const cp = require("child_process");
+            const pkgs = [
+              ["rolldown", "@rolldown/binding-win32-x64-msvc"],
+              ["@tailwindcss/oxide", "@tailwindcss/oxide-win32-x64-msvc"],
+              ["lightningcss", "lightningcss-win32-x64-msvc"]
+            ];
+            const toInstall = [];
+            for (const [parent, nativePkg] of pkgs) {
+              const nativePkgJson = path.join("node_modules", ...nativePkg.split("/"), "package.json");
+              if (!fs.existsSync(nativePkgJson)) {
+                const parentPkgJson = path.join("node_modules", ...parent.split("/"), "package.json");
+                if (fs.existsSync(parentPkgJson)) {
+                  const ver = JSON.parse(fs.readFileSync(parentPkgJson, "utf8")).version;
+                  toInstall.push(nativePkg + "@" + ver);
+                }
+              }
+            }
+            if (toInstall.length > 0) {
+              console.log("Installing missing Windows native bindings:", toInstall.join(" "));
+              cp.execSync("npm install --no-save --include=optional --legacy-peer-deps --no-audit --no-fund " + toInstall.join(" "), { stdio: "inherit" });
+            }
+          '
 
       - name: Vite production build for Windows
         env:
