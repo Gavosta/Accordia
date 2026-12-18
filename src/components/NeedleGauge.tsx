@@ -96,13 +96,13 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
 
     const animateNeedle = () => {
       rafId = requestAnimationFrame(animateNeedle);
-      const liveCents =
-        livePitchRef?.current && isActiveRef.current
-          ? livePitchRef.current.cents
-          : targetCentsRef.current;
+      const live = livePitchRef?.current;
+      const hasLive = Boolean(live && live.frequency > 0 && live.clarity >= 0.4);
+      const activeSignal = hasLive || effectiveActiveRef.current;
+      const liveCents = hasLive && live ? live.cents : targetCentsRef.current;
 
       let targetAngle = 0;
-      if (effectiveActiveRef.current) {
+      if (activeSignal) {
         const absCents = Math.abs(liveCents);
         if (absCents <= 50) {
           targetAngle = (liveCents / 50) * 48;
@@ -113,8 +113,8 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
       }
 
       const diff = targetAngle - currentAngleRef.current;
-      // Calibrated analog meter damping (smooth, zero jitter)
-      currentAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.18;
+      // Calibrated analog meter damping (smooth, responsive, zero jitter)
+      currentAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.22;
 
       if (needleGroupRef.current) {
         needleGroupRef.current.style.transform = `rotate(${currentAngleRef.current.toFixed(2)}deg)`;

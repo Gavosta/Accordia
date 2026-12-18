@@ -48,7 +48,7 @@ export class AudioPitchEngine {
   private lastDetectedFreq = 0;
   private framesSinceLastDetection = 0;
   private lastValidDetectionAt = 0;
-  private readonly maxHoldMs = 800; // ~0.8s hold during string decay regardless of 60Hz/120Hz display
+  private readonly maxHoldMs = 200; // Brief 200ms bridge across pluck transients; never freeze needle
 
   // Consecutive-frame onset & note-switch confirmation (prevents transient wandering)
   private onsetFreq = 0;
@@ -56,8 +56,8 @@ export class AudioPitchEngine {
   private switchFreq = 0;
   private switchCount = 0;
 
-  // 5-sample median filter ring buffer
-  private readonly medianWindow = new Float64Array(5);
+  // 3-sample median filter ring buffer (rejects single-frame glitches with minimal lag)
+  private readonly medianWindow = new Float64Array(3);
   private medianCount = 0;
   private medianIndex = 0;
 
@@ -113,8 +113,8 @@ export class AudioPitchEngine {
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
 
-      // Balanced preamp gain stage (avoids amplifying silent room noise floor)
-      this.currentGain = 1.8;
+      // Fixed clean unity-ish preamp gain (avoids dynamic gain pumping & noise-floor feedback)
+      this.currentGain = 1.5;
       this.preampGain = this.audioContext.createGain();
       this.preampGain.gain.setValueAtTime(this.currentGain, this.audioContext.currentTime);
 
@@ -256,8 +256,8 @@ export class AudioPitchEngine {
 
   private pushMedian(freq: number): number {
     this.medianWindow[this.medianIndex] = freq;
-    this.medianIndex = (this.medianIndex + 1) % 5;
-    if (this.medianCount < 5) {
+    this.medianIndex = (this.medianIndex + 1) % 3;
+    if (this.medianCount < 3) {
       this.medianCount++;
     }
 
@@ -266,9 +266,12 @@ export class AudioPitchEngine {
       return (this.medianWindow[0] + this.medianWindow[1]) * 0.5;
     }
 
-    const len = this.medianCount;
-    const sorted = Array.from(this.medianWindow.subarray(0, len)).sort((a, b) => a - b);
-    return sorted[Math.floor(len / 2)];
+    const a = this.medianWindow[0];
+    const b = this.medianWindow[1];
+    const c = this.medianWindow[2];
+    if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
+    if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
+    return c;
   }
 
   /**
@@ -439,25 +442,25 @@ export class AudioPitchEngine {
     const currentChosenFreq = sr / chosen;
     if (currentChosenFreq >= 105) {
       const magChosen = this.goertzelMagnitude(sampleRate, currentChosenFreq, goertzelLen);
-      const sub2 = findPeakNearLag(chosen * 2, 0.78);
+      const sub2 = findPeakNearLag(chosen * 2, 0.86);
       if (sub2 !== null) {
         const fSub2 = sr / sub2;
         const magSub2 = this.goertzelMagnitude(sampleRate, fSub2, goertzelLen);
         const magOdd3 = this.goertzelMagnitude(sampleRate, fSub2 * 3, goertzelLen);
         // True D3 (146.8Hz) has ~0 energy at 73.4Hz and 220.2Hz; true D2 (73.4Hz) has both
         if (
-          magSub2 > 0.11 * magChosen ||
-          (magSub2 > 0.035 * magChosen && magOdd3 > 0.18 * magChosen)
+          magSub2 > 0.22 * magChosen ||
+          (magSub2 > 0.08 * magChosen && magOdd3 > 0.28 * magChosen)
         ) {
           chosen = sub2;
         }
       } else {
-        const sub3 = findPeakNearLag(chosen * 3, 0.78);
+        const sub3 = findPeakNearLag(chosen * 3, 0.88);
         if (sub3 !== null) {
           const fSub3 = sr / sub3;
           const magSub3 = this.goertzelMagnitude(sampleRate, fSub3, goertzelLen);
           const magH2 = this.goertzelMagnitude(sampleRate, fSub3 * 2, goertzelLen);
-          if (magSub3 > 0.09 * magChosen || (magSub3 > 0.03 * magChosen && magH2 > 0.18 * magChosen)) {
+          if (magSub3 > 0.18 * magChosen || (magSub3 > 0.07 * magChosen && magH2 > 0.25 * magChosen)) {
             chosen = sub3;
           }
         }
@@ -471,13 +474,20 @@ export class AudioPitchEngine {
     const offset = Math.abs(denom) > 1e-12 ? (0.5 * (a - c)) / denom : 0;
     let tauRef = (chosen + Math.max(-0.5, Math.min(0.5, offset))) * D;
 
-    // Full-rate stride-1 parabolic refinement around the single chosen peak
+    // Full-rate stride-1 parabolic refinement around the single chosen peak (with DC removal)
     const center = Math.round(tauRef);
     const lo = Math.max(2, center - D);
     const hi = Math.min(n - 64, center + D);
     const len = hi - lo + 1;
     if (len >= 3) {
       const fullWindow = Math.min(n - hi, 4800);
+      let bufMean = 0;
+      const meanCount = fullWindow + hi;
+      for (let j = 0; j < meanCount; j++) {
+        bufMean += buf[j];
+      }
+      bufMean /= meanCount;
+
       let bestIdx = 0;
       let bestV = -2;
       const vals = new Float32Array(len);
@@ -487,8 +497,8 @@ export class AudioPitchEngine {
         let r = 0;
         let m = 0;
         for (let j = 0; j < fullWindow; j++) {
-          const x = buf[j];
-          const y = buf[j + t];
+          const x = buf[j] - bufMean;
+          const y = buf[j + t] - bufMean;
           r += x * y;
           m += x * x + y * y;
         }
@@ -568,50 +578,35 @@ export class AudioPitchEngine {
     const rms = Math.sqrt(sumSquares / this.buffer.length);
     this.silentFrames = rms === 0 ? this.silentFrames + 1 : 0;
 
-    // 2. Controlled preamp gain (never amplifies silent room air into false detections)
-    if (this.preampGain && rms > 0.0002) {
-      let targetGain = this.currentGain;
-      if (this.isNoteActive && rms < 0.02) {
-        targetGain = Math.min(4.2, this.currentGain + 0.05);
-      } else if (rms > 0.18) {
-        targetGain = Math.max(1.2, this.currentGain - 0.15);
-      } else if (!this.isNoteActive && this.currentGain > 2.2) {
-        targetGain = Math.max(1.8, this.currentGain - 0.03);
-      }
-      if (Math.abs(targetGain - this.currentGain) > 0.02) {
-        this.currentGain = targetGain;
-        this.preampGain.gain.setTargetAtTime(this.currentGain, this.audioContext.currentTime, 0.1);
-      }
-    }
-
+    // 2. Fixed clean preamp gain (32-bit Float32Array needs no dynamic gain pumping)
     // 3. Ambient noise-floor-aware dual threshold gate
     const clampedSens = Math.max(0.1, Math.min(1.0, sensitivity));
-    const baseAttackRms = 0.003 + (1 - clampedSens) * 0.016;
-    const noiseMultiplier = 2.4 + (1 - clampedSens) * 1.4;
+    const baseAttackRms = 0.0025 + (1 - clampedSens) * 0.014;
+    const noiseMultiplier = 2.2 + (1 - clampedSens) * 1.2;
     const attackThreshold = Math.max(baseAttackRms, this.noiseFloorRms * noiseMultiplier);
-    const sustainThreshold = attackThreshold * 0.35;
+    const sustainThreshold = attackThreshold * 0.30;
     const threshold = this.isNoteActive ? sustainThreshold : attackThreshold;
 
     if (rms < threshold) {
       if (!this.isNoteActive && rms > 0.0001) {
         this.noiseFloorRms = Math.max(
-          0.001,
-          Math.min(0.025, this.noiseFloorRms * 0.96 + rms * 0.04)
+          0.0008,
+          Math.min(0.02, this.noiseFloorRms * 0.96 + rms * 0.04)
         );
       }
       this.onsetCount = 0;
       return this.holdOrClear(rms, sustainThreshold, now);
     }
 
-    // 4. Strict NSDF pitch estimation with Goertzel fundamental verification
-    const minClarity = this.isNoteActive ? 0.56 : 0.70;
+    // 4. NSDF pitch estimation with Goertzel fundamental verification (lower active clarity keeps tracking during beating)
+    const minClarity = this.isNoteActive ? 0.45 : 0.66;
     const detection = this.estimatePitch(this.audioContext.sampleRate, minClarity, targetHintFreq);
 
     if (!detection) {
       if (!this.isNoteActive) {
         this.noiseFloorRms = Math.max(
-          0.001,
-          Math.min(0.025, this.noiseFloorRms * 0.97 + rms * 0.03)
+          0.0008,
+          Math.min(0.02, this.noiseFloorRms * 0.97 + rms * 0.03)
         );
       }
       this.onsetCount = 0;
@@ -626,9 +621,9 @@ export class AudioPitchEngine {
       return this.holdOrClear(rms, sustainThreshold, now);
     }
 
-    // 5. Require 3 consecutive consistent frames (~45ms) before engaging a new note
+    // 5. Require 2 consistent frames (~32ms) before engaging a new note
     if (!this.isNoteActive) {
-      if (this.onsetFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.onsetFreq)) < 45) {
+      if (this.onsetFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.onsetFreq)) < 50) {
         this.onsetCount++;
         this.onsetFreq = this.onsetFreq * 0.5 + rawFreq * 0.5;
       } else {
@@ -636,7 +631,7 @@ export class AudioPitchEngine {
         this.onsetCount = 1;
       }
 
-      if (this.onsetCount < 3) {
+      if (this.onsetCount < 2) {
         return null;
       }
 
@@ -673,7 +668,6 @@ export class AudioPitchEngine {
       }
 
       if (this.switchCount < 2) {
-        // Ignore single-frame harmonic glitch briefly
         return {
           frequency: prevFreq,
           clarity: Math.min(1, maxNsdf),
@@ -705,15 +699,15 @@ export class AudioPitchEngine {
 
     this.switchCount = 0;
 
-    // 7. 5-sample median outlier rejection
+    // 7. 3-sample median outlier rejection
     const medianFreq = this.pushMedian(rawFreq);
 
-    // 8. Time-constant exponential smoothing (calm, accurate, responsive to peg turns)
+    // 8. Responsive time-constant exponential smoothing
     const dtSec = this.lastFreqTimestamp > 0 ? Math.min(0.1, Math.max(0.008, (now - this.lastFreqTimestamp) / 1000)) : 0.016;
     this.lastFreqTimestamp = now;
 
     const medianCentsDelta = Math.abs(1200 * Math.log2(medianFreq / prevFreq));
-    const tau = medianCentsDelta > 10 ? 0.065 : 0.14;
+    const tau = medianCentsDelta > 8 ? 0.04 : 0.085;
     const alpha = 1 - Math.exp(-dtSec / tau);
 
     this.smoothedFrequency = prevFreq + (medianFreq - prevFreq) * alpha;

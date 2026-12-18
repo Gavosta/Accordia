@@ -84,17 +84,20 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
     return closest || strings[0] || null;
   }, [selectedStringId, autoStringId, pitchResult, strings]);
 
-  const effectiveCents = pitchResult ? Math.max(-50, Math.min(50, pitchResult.cents)) : 0;
-  const inTune = pitchResult ? Math.abs(pitchResult.cents) <= settings.toleranceCents : false;
+  const realCents = pitchResult ? pitchResult.cents : 0;
+  const effectiveCents = realCents;
+  const inTune = pitchResult ? Math.abs(realCents) <= settings.toleranceCents : false;
   const clarity = pitchResult?.clarity ?? 0;
-  const isSignalActive = isListening && pitchResult !== null && clarity >= 0.5;
+  const isSignalActive = isListening && pitchResult !== null && clarity >= 0.45;
   const trend = pitchResult?.trendCentsPerSec ?? 0;
 
   // 60fps direct SVG animation loop for needle + string vibration (ZERO React re-render lag)
   const targetCentsRef = useRef<number>(0);
   const isSignalActiveRef = useRef<boolean>(false);
+  const isListeningRef = useRef<boolean>(false);
   targetCentsRef.current = effectiveCents;
   isSignalActiveRef.current = isSignalActive;
+  isListeningRef.current = isListening;
 
   useEffect(() => {
     let rafId = 0;
@@ -102,18 +105,25 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
     const tick = (t: number) => {
       rafId = requestAnimationFrame(tick);
 
-      // 1. Update needle rotation smoothly at 60fps
-      const liveCents =
-        livePitchRef?.current && isSignalActiveRef.current
-          ? livePitchRef.current.cents
-          : targetCentsRef.current;
+      // 1. Read livePitchRef directly at 60fps so needle never stalls on throttled React state
+      const live = isListeningRef.current ? livePitchRef?.current : null;
+      const hasLive = Boolean(live && live.frequency > 0 && live.clarity >= 0.4);
+      const activeSignal = hasLive || isSignalActiveRef.current;
+      const liveCents = hasLive && live ? live.cents : targetCentsRef.current;
 
-      const clamped = isSignalActiveRef.current
-        ? Math.max(-50, Math.min(50, liveCents))
-        : 0;
-      const targetAngle = (clamped / 50) * 45;
+      let targetAngle = 0;
+      if (activeSignal) {
+        const absCents = Math.abs(liveCents);
+        if (absCents <= 50) {
+          targetAngle = (liveCents / 50) * 45;
+        } else {
+          // Soft compression beyond +-50 cents so detuning from >50c still animates smoothly
+          targetAngle = Math.sign(liveCents) * (45 + 6 * Math.tanh((absCents - 50) / 120));
+        }
+      }
+
       const diff = targetAngle - needleAngleRef.current;
-      needleAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.16;
+      needleAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.22;
 
       if (needleRef.current) {
         needleRef.current.setAttribute(
