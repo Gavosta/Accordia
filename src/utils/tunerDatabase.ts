@@ -50,21 +50,89 @@ export interface DatabaseStats {
   lastBackupDate: string | null;
 }
 
+const META_KEY_DELETED_SONGS = 'deletedSongIds';
+
+function sortSongsNewestFirst(list: SongData[]): SongData[] {
+  return [...list].sort((a, b) => {
+    const aTime = a.updatedAt || a.createdAt || 0;
+    const bTime = b.updatedAt || b.createdAt || 0;
+    if (aTime !== bTime) return bTime - aTime;
+    if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+}
+
 class TunerDatabase {
   private db: IDBDatabase | null = null;
   private isInitialized = false;
+  private initPromise: Promise<IDBDatabase | null>;
 
   // L1 In-Memory Synchronous Caches for 0ms rendering latency
   private sessionsCache: TuningSessionRecord[] = [];
   private instrumentsCache: InstrumentPreset[] = [];
   private songsCache: SongData[] = [];
   private deletedSongIds: Set<string> = new Set();
+  // Tracks mutations made before IndexedDB finished opening so boot sync never overwrites them
+  private preInitSavedSongs: Map<string, SongData> = new Map();
+  private preInitDeletedSongIds: Set<string> = new Set();
+  private preInitResetDefaults = false;
   private listeners: Set<() => void> = new Set();
 
   constructor() {
     this.hydrateFromLocalStorage();
-    this.initIndexedDB().catch(err => {
+    this.initPromise = this.initIndexedDB().catch(err => {
       console.warn('IndexedDB unavailable, operating in LocalStorage mode:', err);
+      return null;
+    });
+  }
+
+  private async ensureDb(): Promise<IDBDatabase | null> {
+    if (this.db) return this.db;
+    return await this.initPromise;
+  }
+
+  private waitForTx(tx: IDBTransaction): Promise<void> {
+    return new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    });
+  }
+
+  private async saveDeletedSongIdsToMeta(db: IDBDatabase | null): Promise<void> {
+    const arr = Array.from(this.deletedSongIds);
+    try {
+      localStorage.setItem(LEGACY_DELETED_SONGS_KEY, JSON.stringify(arr));
+    } catch {
+      // Ignore storage errors
+    }
+    if (!db || !db.objectStoreNames.contains(STORE_META)) return;
+    try {
+      const tx = db.transaction(STORE_META, 'readwrite');
+      tx.objectStore(STORE_META).put({ key: META_KEY_DELETED_SONGS, value: arr });
+      await this.waitForTx(tx);
+    } catch (e) {
+      console.warn('Failed to persist deletedSongIds to IndexedDB:', e);
+    }
+  }
+
+  private loadDeletedSongIdsFromMeta(): Promise<string[] | null> {
+    return new Promise((resolve) => {
+      if (!this.db || !this.db.objectStoreNames.contains(STORE_META)) {
+        resolve(null);
+        return;
+      }
+      try {
+        const tx = this.db.transaction(STORE_META, 'readonly');
+        const req = tx.objectStore(STORE_META).get(META_KEY_DELETED_SONGS);
+        req.onsuccess = () => {
+          const val = req.result?.value;
+          resolve(Array.isArray(val) ? (val as string[]) : null);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
     });
   }
 
@@ -77,36 +145,52 @@ class TunerDatabase {
       if (rawDeleted) {
         this.deletedSongIds = new Set(JSON.parse(rawDeleted));
       }
+    } catch {
+      // Fallback
+    }
+
+    try {
       const rawSessions = localStorage.getItem(LEGACY_SESSIONS_KEY);
       if (rawSessions) {
         this.sessionsCache = JSON.parse(rawSessions);
-      }
-      const rawInstruments = localStorage.getItem(LEGACY_INSTRUMENTS_KEY);
-      if (rawInstruments) {
-        this.instrumentsCache = JSON.parse(rawInstruments);
-      }
-      const rawSongs = localStorage.getItem(LEGACY_SONGS_KEY);
-      if (rawSongs) {
-        this.songsCache = JSON.parse(rawSongs);
       }
     } catch {
       // Fallback
     }
 
-    // Default seed for songs if nothing in cache
-    if (!this.songsCache || this.songsCache.length === 0) {
+    try {
+      const rawInstruments = localStorage.getItem(LEGACY_INSTRUMENTS_KEY);
+      if (rawInstruments) {
+        this.instrumentsCache = JSON.parse(rawInstruments);
+      }
+    } catch {
+      // Fallback
+    }
+
+    try {
+      const rawSongs = localStorage.getItem(LEGACY_SONGS_KEY);
+      if (rawSongs) {
+        const parsed = JSON.parse(rawSongs);
+        if (Array.isArray(parsed)) {
+          this.songsCache = parsed.filter((s: SongData) => s && s.id && !this.deletedSongIds.has(s.id));
+        }
+      }
+    } catch {
+      // Fallback
+    }
+
+    // Default seed for songs only if cache is empty and user hasn't deleted everything
+    if (this.songsCache.length === 0) {
       this.songsCache = PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id));
     } else {
-      // Ensure new companion versions (e.g. Solo & Intro) are present if not yet loaded and not deleted
-      const hasSolo = this.songsCache.some(s => s.id === 'knockin_on_heavens_door_solo');
-      if (!hasSolo) {
-        PRELOADED_SONGS.forEach(ps => {
-          if (!this.deletedSongIds.has(ps.id) && !this.songsCache.some(s => s.id === ps.id)) {
-            this.songsCache.push(ps);
-          }
-        });
-      }
+      // Add newly introduced preloaded tracks only if not explicitly deleted by the user
+      PRELOADED_SONGS.forEach(ps => {
+        if (!this.deletedSongIds.has(ps.id) && !this.songsCache.some(s => s.id === ps.id)) {
+          this.songsCache.push(ps);
+        }
+      });
     }
+    this.songsCache = sortSongsNewestFirst(this.songsCache);
   }
 
   /**
@@ -193,22 +277,96 @@ class TunerDatabase {
         this.instrumentsCache = instruments;
       }
 
-      // SONGS: If IndexedDB has songs, use them; if empty, migrate cache or seed defaults
-      if (songs.length === 0) {
-        const toSave = this.songsCache.length > 0 
+      // SONGS: Merge deletedSongIds from IndexedDB meta store first so deletions survive localStorage quota limits
+      const metaDeleted = await this.loadDeletedSongIdsFromMeta();
+      if (metaDeleted) {
+        metaDeleted.forEach(id => this.deletedSongIds.add(id));
+      }
+      // Apply any mutations made while IndexedDB was still opening
+      this.preInitDeletedSongIds.forEach(id => this.deletedSongIds.add(id));
+      this.preInitSavedSongs.forEach((_, id) => this.deletedSongIds.delete(id));
+
+      if (this.preInitResetDefaults) {
+        this.songsCache = [...PRELOADED_SONGS];
+        this.deletedSongIds.clear();
+        const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+        const store = tx.objectStore(STORE_SONGS);
+        store.clear();
+        this.songsCache.forEach(s => store.put(s));
+        await this.waitForTx(tx);
+        await this.saveDeletedSongIdsToMeta(this.db);
+      } else if (songs.length === 0) {
+        const toSave = this.songsCache.length > 0
           ? this.songsCache.filter(s => !this.deletedSongIds.has(s.id))
           : PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id));
-        this.songsCache = [...toSave];
+        this.songsCache = sortSongsNewestFirst(toSave);
         await this.batchInsert(STORE_SONGS, this.songsCache);
+        await this.saveDeletedSongIdsToMeta(this.db);
       } else {
-        // Sort songs with newly updated/custom first or keep consistent order
-        this.songsCache = songs.filter(s => !this.deletedSongIds.has(s.id));
-        const missing = PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id) && !songs.some(s => s.id === ps.id));
+        const songMap = new Map<string, SongData>();
+        // 1. Existing songs from IndexedDB (excluding deleted IDs)
+        for (const s of songs) {
+          if (s && s.id && !this.deletedSongIds.has(s.id)) {
+            songMap.set(s.id, s);
+          }
+        }
+        // 2. Preserve any custom/edited songs present in localStorage fallback that are newer or missing in IndexedDB
+        for (const s of this.songsCache) {
+          if (!s || !s.id || this.deletedSongIds.has(s.id)) continue;
+          const existing = songMap.get(s.id);
+          if (!existing || (s.updatedAt || 0) > (existing.updatedAt || 0)) {
+            songMap.set(s.id, s);
+            await this.batchInsert(STORE_SONGS, [s]);
+          }
+        }
+        // 3. Re-apply any pre-init mutations strictly on top
+        for (const [id, song] of this.preInitSavedSongs.entries()) {
+          songMap.set(id, song);
+        }
+        for (const id of this.preInitDeletedSongIds.values()) {
+          songMap.delete(id);
+        }
+        // 4. Add preloaded tracks that have never been deleted by the user
+        const missing: SongData[] = [];
+        PRELOADED_SONGS.forEach(ps => {
+          if (!this.deletedSongIds.has(ps.id) && !songMap.has(ps.id)) {
+            songMap.set(ps.id, ps);
+            missing.push(ps);
+          }
+        });
         if (missing.length > 0) {
-          this.songsCache = [...this.songsCache, ...missing];
           await this.batchInsert(STORE_SONGS, missing);
         }
+        // 5. Commit any pre-init saves/deletes to IndexedDB
+        if (this.preInitSavedSongs.size > 0 || this.preInitDeletedSongIds.size > 0) {
+          const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+          const store = tx.objectStore(STORE_SONGS);
+          this.preInitSavedSongs.forEach(s => store.put(s));
+          this.preInitDeletedSongIds.forEach(id => store.delete(id));
+          await this.waitForTx(tx);
+          await this.saveDeletedSongIdsToMeta(this.db);
+        } else if (metaDeleted === null && this.deletedSongIds.size > 0) {
+          // One-time migration of legacy localStorage deletions into IndexedDB meta store
+          await this.saveDeletedSongIdsToMeta(this.db);
+        }
+
+        // Remove any deleted songs lingering in IndexedDB
+        const lingeringDeletedIds = songs
+          .filter(s => s && s.id && this.deletedSongIds.has(s.id))
+          .map(s => s.id);
+        if (lingeringDeletedIds.length > 0) {
+          const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+          const store = tx.objectStore(STORE_SONGS);
+          lingeringDeletedIds.forEach(id => store.delete(id));
+          await this.waitForTx(tx);
+        }
+
+        this.songsCache = sortSongsNewestFirst(Array.from(songMap.values()));
       }
+
+      this.preInitSavedSongs.clear();
+      this.preInitDeletedSongIds.clear();
+      this.preInitResetDefaults = false;
 
       // Keep localStorage in sync as secondary offline backup
       this.persistCacheToLocalStorage();
@@ -219,14 +377,19 @@ class TunerDatabase {
   }
 
   private persistCacheToLocalStorage(): void {
+    // Write each key independently so a large key hitting quota never prevents deletedSongIds from saving
+    try {
+      localStorage.setItem(LEGACY_DELETED_SONGS_KEY, JSON.stringify(Array.from(this.deletedSongIds)));
+    } catch {}
+    try {
+      localStorage.setItem(LEGACY_SONGS_KEY, JSON.stringify(this.songsCache));
+    } catch {}
+    try {
+      localStorage.setItem(LEGACY_INSTRUMENTS_KEY, JSON.stringify(this.instrumentsCache));
+    } catch {}
     try {
       localStorage.setItem(LEGACY_SESSIONS_KEY, JSON.stringify(this.sessionsCache));
-      localStorage.setItem(LEGACY_INSTRUMENTS_KEY, JSON.stringify(this.instrumentsCache));
-      localStorage.setItem(LEGACY_SONGS_KEY, JSON.stringify(this.songsCache));
-      localStorage.setItem(LEGACY_DELETED_SONGS_KEY, JSON.stringify(Array.from(this.deletedSongIds)));
-    } catch {
-      // Quota exceeded: IndexedDB handles it without limit
-    }
+    } catch {}
   }
 
   private getAllFromStore<T>(storeName: string): Promise<T[]> {
@@ -385,7 +548,7 @@ class TunerDatabase {
   public async saveSong(song: Partial<SongData> & { title: string; rawText: string }): Promise<SongData> {
     const now = Date.now();
     const songId = song.id || `song_${now}_${Math.random().toString(36).substring(2, 6)}`;
-    
+
     const songRecord: SongData = {
       id: songId,
       title: song.title.trim(),
@@ -410,21 +573,24 @@ class TunerDatabase {
       list.unshift(songRecord);
     }
 
-    this.songsCache = list;
-    if (this.deletedSongIds.has(songId)) {
-      this.deletedSongIds.delete(songId);
-      try {
-        localStorage.setItem(LEGACY_DELETED_SONGS_KEY, JSON.stringify([...this.deletedSongIds]));
-      } catch {}
+    this.songsCache = sortSongsNewestFirst(list);
+    this.deletedSongIds.delete(songId);
+    if (!this.isInitialized) {
+      this.preInitSavedSongs.set(songId, songRecord);
+      this.preInitDeletedSongIds.delete(songId);
     }
+
     this.persistCacheToLocalStorage();
     offlineSyncManager.markLocalChange();
     this.notifyListeners();
 
-    if (this.db) {
+    const db = await this.ensureDb();
+    if (db) {
       try {
-        const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+        const tx = db.transaction(STORE_SONGS, 'readwrite');
         tx.objectStore(STORE_SONGS).put(songRecord);
+        await this.waitForTx(tx);
+        await this.saveDeletedSongIdsToMeta(db);
       } catch (e) {
         console.warn('Failed async IndexedDB put for song:', e);
       }
@@ -434,27 +600,29 @@ class TunerDatabase {
   }
 
   /**
-   * Delete a song/tab permanently from database
+   * Delete a song/tab permanently from database (persisted in both IndexedDB & localStorage)
    */
   public async deleteSong(id: string): Promise<void> {
     this.deletedSongIds.add(id);
-    try {
-      localStorage.setItem(LEGACY_DELETED_SONGS_KEY, JSON.stringify([...this.deletedSongIds]));
-    } catch {}
-    this.songsCache = this.songsCache.filter(s => s.id !== id);
-    // If library emptied, keep preloaded as fallback only if not in deletedSongIds
-    if (this.songsCache.length === 0) {
-      this.songsCache = PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id));
+    if (!this.isInitialized) {
+      this.preInitDeletedSongIds.add(id);
+      this.preInitSavedSongs.delete(id);
     }
+    this.songsCache = this.songsCache.filter(s => s.id !== id);
     this.persistCacheToLocalStorage();
     offlineSyncManager.markLocalChange();
     this.notifyListeners();
 
-    if (this.db) {
+    const db = await this.ensureDb();
+    if (db) {
       try {
-        const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+        const tx = db.transaction(STORE_SONGS, 'readwrite');
         tx.objectStore(STORE_SONGS).delete(id);
-      } catch {}
+        await this.waitForTx(tx);
+      } catch (e) {
+        console.warn('Failed async IndexedDB delete for song:', e);
+      }
+      await this.saveDeletedSongIdsToMeta(db);
     }
   }
 
@@ -462,19 +630,30 @@ class TunerDatabase {
    * Reset song library to default preloaded tracks
    */
   public async resetSongsToDefaults(): Promise<SongData[]> {
-    this.songsCache = [...PRELOADED_SONGS];
+    this.deletedSongIds.clear();
+    if (!this.isInitialized) {
+      this.preInitResetDefaults = true;
+      this.preInitDeletedSongIds.clear();
+      this.preInitSavedSongs.clear();
+    }
+    this.songsCache = sortSongsNewestFirst([...PRELOADED_SONGS]);
     this.persistCacheToLocalStorage();
+    this.notifyListeners();
 
-    if (this.db) {
+    const db = await this.ensureDb();
+    if (db) {
       try {
-        const tx = this.db.transaction(STORE_SONGS, 'readwrite');
+        const tx = db.transaction(STORE_SONGS, 'readwrite');
         const store = tx.objectStore(STORE_SONGS);
         store.clear();
         PRELOADED_SONGS.forEach(s => store.put(s));
-      } catch {}
+        await this.waitForTx(tx);
+      } catch (e) {
+        console.warn('Failed async IndexedDB reset for songs:', e);
+      }
+      await this.saveDeletedSongIdsToMeta(db);
     }
 
-    this.notifyListeners();
     return this.songsCache;
   }
 
@@ -708,7 +887,7 @@ class TunerDatabase {
     // 6. Save everything locally in IndexedDB & localStorage for 100% offline availability
     this.sessionsCache = mergedSessions;
     this.instrumentsCache = mergedInstruments;
-    this.songsCache = mergedSongs;
+    this.songsCache = sortSongsNewestFirst(mergedSongs);
     this.deletedSongIds = mergedDeletedSongs;
 
     this.persistCacheToLocalStorage();
@@ -717,9 +896,10 @@ class TunerDatabase {
       sessionRecorderDB.replaceAllMetadata(mergedRecordings, Array.from(mergedDeletedRecordings));
     });
 
-    if (this.db) {
+    const db = await this.ensureDb();
+    if (db) {
       try {
-        const tx = this.db.transaction([STORE_SESSIONS, STORE_INSTRUMENTS, STORE_SONGS], 'readwrite');
+        const tx = db.transaction([STORE_SESSIONS, STORE_INSTRUMENTS, STORE_SONGS], 'readwrite');
         tx.objectStore(STORE_SESSIONS).clear();
         mergedSessions.forEach(s => tx.objectStore(STORE_SESSIONS).put(s));
 
@@ -727,10 +907,12 @@ class TunerDatabase {
         mergedInstruments.forEach(i => tx.objectStore(STORE_INSTRUMENTS).put(i));
 
         tx.objectStore(STORE_SONGS).clear();
-        mergedSongs.forEach(s => tx.objectStore(STORE_SONGS).put(s));
+        this.songsCache.forEach(s => tx.objectStore(STORE_SONGS).put(s));
+        await this.waitForTx(tx);
       } catch (e) {
         console.warn('IndexedDB merge persist fallback:', e);
       }
+      await this.saveDeletedSongIdsToMeta(db);
     }
 
     this.notifyListeners();
@@ -772,7 +954,7 @@ class TunerDatabase {
 
     this.sessionsCache = payload.sessions || [];
     this.instrumentsCache = payload.customInstruments || [];
-    this.songsCache = payload.songs || [];
+    this.songsCache = sortSongsNewestFirst(payload.songs || []);
     this.deletedSongIds = new Set(payload.deletedSongIds || []);
 
     this.persistCacheToLocalStorage();
@@ -787,9 +969,10 @@ class TunerDatabase {
       });
     }
 
-    if (this.db) {
+    const db = await this.ensureDb();
+    if (db) {
       try {
-        const tx = this.db.transaction([STORE_SESSIONS, STORE_INSTRUMENTS, STORE_SONGS], 'readwrite');
+        const tx = db.transaction([STORE_SESSIONS, STORE_INSTRUMENTS, STORE_SONGS], 'readwrite');
         tx.objectStore(STORE_SESSIONS).clear();
         this.sessionsCache.forEach(s => tx.objectStore(STORE_SESSIONS).put(s));
 
@@ -798,9 +981,11 @@ class TunerDatabase {
 
         tx.objectStore(STORE_SONGS).clear();
         this.songsCache.forEach(s => tx.objectStore(STORE_SONGS).put(s));
+        await this.waitForTx(tx);
       } catch (e) {
         console.warn('IndexedDB restore fallback:', e);
       }
+      await this.saveDeletedSongIdsToMeta(db);
     }
 
     this.notifyListeners();

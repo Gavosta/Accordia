@@ -22,10 +22,12 @@ import { getGuitarVoicingsForChord, GuitarChordVoicing } from '../utils/guitarVo
 import { ChordQuality } from '../utils/chordDatabase';
 import { toneGenerator } from '../utils/audioToneGenerator';
 import { NOTE_NAMES } from '../utils/temperaments';
-import { NoteName } from '../types/tuner';
+import { NoteName, TunerSettings } from '../types/tuner';
 import { PdfTabConverterModal } from './PdfTabConverterModal';
 import { PdfChordDiagramMini } from './PdfChordDiagramMini';
 import { extractChordsFromText, guessSongKey, DetectedChordInfo } from '../utils/pdfTabExtractor';
+import { GoogleUserProfile } from '../utils/googleDriveSync';
+import { GoogleDriveBrowserModal, DriveBrowserMode } from './GoogleDriveBrowserModal';
 import { 
   X, 
   Play, 
@@ -56,7 +58,8 @@ import {
   ChevronUp,
   FolderGit2,
   FileCheck,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Cloud
 } from 'lucide-react';
 import { 
   groupSongs, 
@@ -72,6 +75,11 @@ interface SongTabsSheetProps {
   isOpen: boolean;
   onClose: () => void;
   a4Frequency: number;
+  googleUser?: GoogleUserProfile | null;
+  hasDriveToken?: boolean;
+  onGoogleAuthUpdated?: (user: GoogleUserProfile | null, hasToken: boolean) => void;
+  settings?: TunerSettings;
+  currentInstrumentId?: string;
 }
 
 const GUITAR_TUNING_MIDI = [40, 45, 50, 55, 59, 64];
@@ -108,12 +116,21 @@ function formatFretsDisplay(frets: number[]): string {
 export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   isOpen,
   onClose,
-  a4Frequency
+  a4Frequency,
+  googleUser = null,
+  hasDriveToken = false,
+  onGoogleAuthUpdated,
+  settings,
+  currentInstrumentId = 'guitar-standard'
 }) => {
   // Sync state with centralized IndexedDB storage
   const [songs, setSongs] = useState<SongData[]>(() => tunerDatabase.getSongs());
   const [activeSongId, setActiveSongId] = useState<string>(() => {
     const list = tunerDatabase.getSongs();
+    try {
+      const savedId = localStorage.getItem('accordeur_virtuose_active_song_id');
+      if (savedId && list.some(s => s.id === savedId)) return savedId;
+    } catch {}
     return list[0]?.id || PRELOADED_SONGS[0].id;
   });
 
@@ -139,6 +156,8 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   // Modals & Drawers
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState<boolean>(false);
+  const [isDriveModalOpen, setIsDriveModalOpen] = useState<boolean>(false);
+  const [driveModalMode, setDriveModalMode] = useState<DriveBrowserMode>('import');
   const [parentSongForPdf, setParentSongForPdf] = useState<SongData | null>(null);
   const [isAnalyzingPdf, setIsAnalyzingPdf] = useState<boolean>(false);
   const [analyzingStatus, setAnalyzingStatus] = useState<string>('');
@@ -181,11 +200,22 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
     }
   }, [autoScrollOnLoad]);
 
+  // Persist active song selection across reloads
+  useEffect(() => {
+    if (!activeSongId) return;
+    try {
+      localStorage.setItem('accordeur_virtuose_active_song_id', activeSongId);
+    } catch {}
+  }, [activeSongId]);
+
   // Subscribe to real-time changes in tunerDatabase
   useEffect(() => {
     const unsubscribe = tunerDatabase.subscribe(() => {
       const updatedList = tunerDatabase.getSongs();
       setSongs([...updatedList]);
+      setActiveSongId(prev =>
+        updatedList.some(s => s.id === prev) ? prev : (updatedList[0]?.id || PRELOADED_SONGS[0].id)
+      );
     });
     return unsubscribe;
   }, []);
@@ -419,25 +449,30 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       groupKey: computeSongGroupKey(formTitle, formArtist)
     };
 
-    const savedSong = await tunerDatabase.saveSong(songPayload);
-    setActiveSongId(savedSong.id);
-    setTransposeOffset(0);
-    setSelectedVoicingChord(null);
-    setIsModalOpen(false);
+    try {
+      const savedSong = await tunerDatabase.saveSong(songPayload);
+      setSongs([...tunerDatabase.getSongs()]);
+      setActiveSongId(savedSong.id);
+      setTransposeOffset(0);
+      setSelectedVoicingChord(null);
+      setIsModalOpen(false);
 
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-    if (autoScrollOnLoad) {
-      setTimeout(() => setIsAutoScrolling(true), 250);
-    }
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+      if (autoScrollOnLoad) {
+        setTimeout(() => setIsAutoScrolling(true), 250);
+      }
 
-    triggerToast(
-      isEdit 
-        ? `Modifications de « ${savedSong.title} » (${effectiveVersion}) synchronisées avec la base de données !`
-        : `Version « ${effectiveVersion} » de « ${savedSong.title} » enregistrée dans la base de données !`,
-      'success'
-    );
+      triggerToast(
+        isEdit
+          ? `Modifications de « ${savedSong.title} » (${effectiveVersion}) enregistrées !`
+          : `« ${savedSong.title} » (${effectiveVersion}) ajouté et sauvegardé !`,
+        'success'
+      );
+    } catch {
+      triggerToast('Impossible de sauvegarder ce morceau localement.', 'info');
+    }
   };
 
   // Duplicate active song
@@ -454,6 +489,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       isCustom: true
     });
 
+    setSongs([...tunerDatabase.getSongs()]);
     setActiveSongId(duplicated.id);
     setTransposeOffset(0);
     triggerToast(`Copie de « ${activeSong.title} » enregistrée dans la base de données !`, 'success');
@@ -464,17 +500,23 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
     const songToDelete = songs.find(s => s.id === id);
     const title = songToDelete?.title || 'le morceau';
 
-    await tunerDatabase.deleteSong(id);
-    setDeleteConfirmSongId(null);
+    try {
+      await tunerDatabase.deleteSong(id);
+      setDeleteConfirmSongId(null);
 
-    // If deleted song was active, switch to first remaining
-    const remaining = tunerDatabase.getSongs();
-    if (activeSongId === id && remaining.length > 0) {
-      setActiveSongId(remaining[0].id);
-      setTransposeOffset(0);
+      // Update local state immediately from persisted cache
+      const remaining = [...tunerDatabase.getSongs()];
+      setSongs(remaining);
+      if (activeSongId === id && remaining.length > 0) {
+        setActiveSongId(remaining[0].id);
+        setTransposeOffset(0);
+      }
+
+      triggerToast(`« ${title} » a été supprimé définitivement.`, 'info');
+    } catch {
+      setDeleteConfirmSongId(null);
+      triggerToast('Impossible de supprimer ce morceau.', 'info');
     }
-
-    triggerToast(`« ${title} » a été supprimé de la base de données.`, 'info');
   };
 
   // Restore preloaded sample songs
@@ -589,6 +631,19 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
           >
             <FileText className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Importer PDF</span>
+          </button>
+
+          {/* Google Drive Import / Export Button */}
+          <button
+            onClick={() => {
+              setDriveModalMode('import');
+              setIsDriveModalOpen(true);
+            }}
+            className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 text-xs font-bold flex items-center gap-1 transition-all shrink-0 cursor-pointer shadow-sm"
+            title="Importer depuis Google Drive ou envoyer vos tabs & paroles vers Drive"
+          >
+            <Cloud className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden sm:inline">Drive</span>
           </button>
 
           {/* Edit current song */}
@@ -883,6 +938,19 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
               >
                 <FileText className="w-3 h-3 text-amber-400" />
                 <span>Importer PDF</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsSongListOpen(false);
+                  setDriveModalMode('import');
+                  setIsDriveModalOpen(true);
+                }}
+                className="text-[11px] text-sky-300 hover:text-white px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 transition-colors flex items-center gap-1 font-semibold cursor-pointer"
+                title="Importer ou envoyer des tabs / paroles avec Google Drive"
+              >
+                <Cloud className="w-3 h-3 text-sky-400" />
+                <span>Google Drive</span>
               </button>
 
               <button
@@ -1903,7 +1971,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
 
       {/* 6. MODAL CONFIRMATION SUPPRESSION */}
       {deleteConfirmSongId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
           <div className="bg-[#18181b] border border-neutral-800 rounded-3xl w-full max-w-sm p-5 shadow-2xl">
             <div className="flex items-center gap-3 mb-3 text-rose-400">
               <div className="w-10 h-10 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center shrink-0">
@@ -1963,6 +2031,35 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
         a4Frequency={a4Frequency}
         initialParentSong={parentSongForPdf}
         existingSongs={songs}
+      />
+
+      {/* 8. MODAL GOOGLE DRIVE (IMPORT / EXPORT TABS & PAROLES) */}
+      <GoogleDriveBrowserModal
+        isOpen={isDriveModalOpen}
+        onClose={() => setIsDriveModalOpen(false)}
+        initialMode={driveModalMode}
+        googleUser={googleUser}
+        hasDriveToken={hasDriveToken}
+        onGoogleAuthUpdated={onGoogleAuthUpdated}
+        activeSong={activeSong}
+        settings={settings}
+        currentInstrumentId={currentInstrumentId}
+        onSongsImported={(imported) => {
+          if (imported.length > 0) {
+            const first = imported[0];
+            setActiveSongId(first.id);
+            setRecentlyImportedSong(first);
+            setTransposeOffset(0);
+            setSelectedVoicingChord(null);
+            if (scrollContainerRef.current) {
+              scrollContainerRef.current.scrollTop = 0;
+            }
+            triggerToast(
+              `${imported.length} tab(s)/paroles importé(s) depuis Google Drive et sauvegardé(s) en local !`,
+              'success'
+            );
+          }
+        }}
       />
     </div>
   );

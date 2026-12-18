@@ -5,15 +5,17 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import {
   GoogleUserProfile,
   DriveBackupMetadata,
+  DriveAuthError,
   signInWithGoogleDrive,
   signOutGoogleDrive,
   getDriveBackupMetadata,
-  downloadUserBackupFromDrive,
   performFullBidirectionalDriveSync,
-  restoreAudioTakesFromDrive,
+  pushLocalToDriveFull,
+  pullDriveToLocalFull,
   deleteAllDriveAppData,
   getCachedDriveToken
 } from '../utils/googleDriveSync';
+import { GoogleDriveBrowserModal, DriveBrowserMode } from './GoogleDriveBrowserModal';
 import { sessionRecorderDB } from '../utils/sessionRecorderStorage';
 import { OfflineSyncSnapshot, offlineSyncManager } from '../utils/offlineSyncManager';
 import {
@@ -32,6 +34,8 @@ import {
   RefreshCw,
   Cloud,
   CloudDownload,
+  CloudUpload,
+  FolderOpen,
   LogOut,
   Trash2,
   AlertTriangle,
@@ -55,6 +59,8 @@ interface SettingsSheetProps {
 
 type PendingDriveConfirm =
   | { action: 'sync'; title: string; message: string; confirmLabel: string }
+  | { action: 'push'; title: string; message: string; confirmLabel: string }
+  | { action: 'pull-merge'; title: string; message: string; confirmLabel: string }
   | { action: 'restore'; title: string; message: string; confirmLabel: string }
   | { action: 'delete'; fileId: string; title: string; message: string; confirmLabel: string };
 
@@ -81,6 +87,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [driveStatusMsg, setDriveStatusMsg] = useState<string | null>(null);
   const [driveBackupMeta, setDriveBackupMeta] = useState<DriveBackupMetadata | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingDriveConfirm | null>(null);
+  const [driveBrowserOpen, setDriveBrowserOpen] = useState(false);
+  const [driveBrowserMode, setDriveBrowserMode] = useState<DriveBrowserMode>('import');
 
   // OTA Updater state
   const [installedVersion, setInstalledVersion] = useState<string>('1.0.0');
@@ -126,24 +134,25 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       const res = await signInWithGoogleDrive();
       onGoogleAuthUpdated?.(res.user, true);
 
-      // Automatically retrieve and merge tabs, songs, lyrics, custom tunings, sessions & studio recordings from Google Drive
-      const syncRes = await performFullBidirectionalDriveSync(
-        settings,
-        currentInstrumentId,
-        res.accessToken
-      );
-      if (syncRes.mergedPayload.settings) {
-        onUpdateSettings(syncRes.mergedPayload.settings);
+      // Check if an existing Drive backup is present and merge safely
+      const existingMeta = await getDriveBackupMetadata(res.accessToken);
+      if (existingMeta) {
+        setDriveBackupMeta(existingMeta);
+        setDbStats(tunerDatabase.getStats());
+        setDriveStatusMsg(
+          `Connecté (${res.user.email || 'Google'}). Sauvegarde Drive détectée : utilisez « Drive → Local », « Local → Drive », ou « Parcourir Drive » pour importer vos tabs/paroles.`
+        );
+      } else {
+        setDriveBackupMeta(null);
+        setDbStats(tunerDatabase.getStats());
+        setDriveStatusMsg(
+          `Connecté (${res.user.email || 'Google'}). Vous pouvez envoyer vos données vers Google Drive ou importer des tabs/paroles existants.`
+        );
       }
-      if (syncRes.mergedPayload.currentInstrumentId && onSelectInstrumentId) {
-        onSelectInstrumentId(syncRes.mergedPayload.currentInstrumentId);
-      }
-      setDriveBackupMeta(syncRes.metadata);
-      setDbStats(tunerDatabase.getStats());
-      setDriveStatusMsg(
-        `Connecté (${res.user.email || 'Google'}) & données récupérées : ${syncRes.songsCount} tab(s)/chanson(s), ${syncRes.recordingsCount} enregistrement(s), ${syncRes.instrumentsCount} accordage(s).`
-      );
     } catch (err: any) {
+      if (err instanceof DriveAuthError && err.status === 401) {
+        onGoogleAuthUpdated?.(googleUser, false);
+      }
       setDriveError(err?.message || 'Échec de connexion avec Google.');
     } finally {
       setDriveLoading(false);
@@ -182,13 +191,32 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     });
   };
 
+  const requestDrivePush = () => {
+    setPendingConfirm({
+      action: 'push',
+      title: 'Transférer Local → Google Drive',
+      message: `Vos données locales (${dbStats.songCount} tabs/paroles, ${localRecordingsCount} enregistrement(s) studio, ${dbStats.customInstrumentCount} accordage(s), ${dbStats.sessionCount} session(s) et réglages) vont remplacer votre sauvegarde privée sur Google Drive.`,
+      confirmLabel: 'Envoyer vers Drive'
+    });
+  };
+
+  const requestDrivePullMerge = () => {
+    setPendingConfirm({
+      action: 'pull-merge',
+      title: 'Importer Google Drive → Local (Fusion)',
+      message:
+        'Les tabs, paroles, enregistrements studio, accordages et sessions de votre sauvegarde Google Drive vont être ajoutés et fusionnés avec vos données locales sans supprimer vos ajouts locaux.',
+      confirmLabel: 'Importer & fusionner'
+    });
+  };
+
   const requestDriveRestore = () => {
     setPendingConfirm({
       action: 'restore',
-      title: 'Restaurer depuis Google Drive',
+      title: 'Remplacer local depuis Google Drive',
       message:
         'Cette action va remplacer les morceaux, paroles, enregistrements studio, accordages personnalisés, sessions et réglages locaux de cet appareil par ceux de votre compte Google Drive, puis les enregistrer hors-ligne.',
-      confirmLabel: 'Confirmer la restauration'
+      confirmLabel: 'Confirmer le remplacement'
     });
   };
 
@@ -227,27 +255,48 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         setDriveStatusMsg(
           `Synchronisé & mis en cache hors-ligne : ${res.songsCount} tab(s), ${res.recordingsCount} enregistrement(s) (${res.uploadedTakesCount} envoyé(s), ${res.downloadedTakesCount} téléchargé(s)), ${res.instrumentsCount} accordage(s).`
         );
-      } else if (action.action === 'restore') {
-        const downloaded = await downloadUserBackupFromDrive();
-        if (!downloaded) {
-          setDriveError('Aucune sauvegarde trouvée dans votre Google Drive.');
+      } else if (action.action === 'push') {
+        const res = await pushLocalToDriveFull(settings, currentInstrumentId);
+        setDriveBackupMeta(res.metadata);
+        setDbStats(tunerDatabase.getStats());
+        onGoogleAuthUpdated?.(googleUser, true);
+        setDriveStatusMsg(
+          `Transféré Local → Drive : ${res.songsCount} tab(s)/paroles, ${res.recordingsCount} enregistrement(s) (${res.uploadedTakesCount} audio envoyé(s)), ${res.instrumentsCount} accordage(s), ${res.sessionsCount} session(s).`
+        );
+      } else if (action.action === 'pull-merge') {
+        const res = await pullDriveToLocalFull('merge', settings, currentInstrumentId);
+        if (!res) {
+          setDriveError('Aucune sauvegarde privée trouvée dans votre Google Drive. Utilisez « Parcourir & importer depuis Drive » pour importer des fichiers.');
         } else {
-          const stats = await tunerDatabase.importCloudSyncPayload(downloaded.payload);
-          const restoredAudio = await restoreAudioTakesFromDrive(
-            (downloaded.payload.recordings || []).map((r) => r.id)
-          );
-          if (downloaded.payload.settings) {
-            onUpdateSettings(downloaded.payload.settings);
+          if (res.mergedPayload.settings) {
+            onUpdateSettings(res.mergedPayload.settings);
           }
-          if (downloaded.payload.currentInstrumentId && onSelectInstrumentId) {
-            onSelectInstrumentId(downloaded.payload.currentInstrumentId);
+          if (res.mergedPayload.currentInstrumentId && onSelectInstrumentId) {
+            onSelectInstrumentId(res.mergedPayload.currentInstrumentId);
           }
-          offlineSyncManager.markSynced(downloaded.metadata.modifiedTime || new Date().toISOString());
-          setDriveBackupMeta(downloaded.metadata);
+          setDriveBackupMeta(res.metadata);
           setDbStats(tunerDatabase.getStats());
           onGoogleAuthUpdated?.(googleUser, true);
           setDriveStatusMsg(
-            `Restauré hors-ligne depuis Drive : ${stats.songsCount} tab(s), ${stats.recordingsCount} enregistrement(s) (${restoredAudio} audio), ${stats.instrumentsCount} accordage(s).`
+            `Importé Drive → Local (fusion) : ${res.songsCount} tab(s), ${res.recordingsCount} enregistrement(s) (${res.downloadedTakesCount} audio téléchargé(s)), ${res.instrumentsCount} accordage(s).`
+          );
+        }
+      } else if (action.action === 'restore') {
+        const res = await pullDriveToLocalFull('replace', settings, currentInstrumentId);
+        if (!res) {
+          setDriveError('Aucune sauvegarde trouvée dans votre Google Drive.');
+        } else {
+          if (res.mergedPayload.settings) {
+            onUpdateSettings(res.mergedPayload.settings);
+          }
+          if (res.mergedPayload.currentInstrumentId && onSelectInstrumentId) {
+            onSelectInstrumentId(res.mergedPayload.currentInstrumentId);
+          }
+          setDriveBackupMeta(res.metadata);
+          setDbStats(tunerDatabase.getStats());
+          onGoogleAuthUpdated?.(googleUser, true);
+          setDriveStatusMsg(
+            `Restauré hors-ligne depuis Drive : ${res.songsCount} tab(s), ${res.recordingsCount} enregistrement(s) (${res.downloadedTakesCount} audio), ${res.instrumentsCount} accordage(s).`
           );
         }
       } else if (action.action === 'delete') {
@@ -256,6 +305,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         setDriveStatusMsg('Sauvegarde supprimée de votre Google Drive.');
       }
     } catch (err: any) {
+      if (err instanceof DriveAuthError && err.status === 401) {
+        onGoogleAuthUpdated?.(googleUser, false);
+      }
       setDriveError(err?.message || 'Erreur lors de la synchronisation Google Drive.');
     } finally {
       setDriveLoading(false);
@@ -456,23 +508,72 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   )}
                 </div>
 
+                {/* Direct Transfer Controls: Local -> Drive & Drive -> Local */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={requestDrivePush}
+                    disabled={driveLoading || !isOnline}
+                    className="p-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-45 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all min-h-[40px]"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Local → Drive</span>
+                  </button>
+
+                  <button
+                    onClick={requestDrivePullMerge}
+                    disabled={driveLoading || !driveBackupMeta || !isOnline}
+                    className="p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all min-h-[40px]"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Drive → Local</span>
+                  </button>
+                </div>
+
+                {/* Browse/Import Tabs & Lyrics + Export to visible Accordia folder */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => {
+                      setDriveBrowserMode('import');
+                      setDriveBrowserOpen(true);
+                    }}
+                    disabled={driveLoading || !isOnline}
+                    className="p-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-45 border border-amber-500/35 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all min-h-[38px]"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Importer tabs / Docs</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setDriveBrowserMode('export');
+                      setDriveBrowserOpen(true);
+                    }}
+                    disabled={driveLoading || !isOnline}
+                    className="p-2.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 disabled:opacity-45 border border-purple-500/35 text-purple-200 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all min-h-[38px]"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    <span>Exporter dossier</span>
+                  </button>
+                </div>
+
+                {/* Smart Bidirectional Sync & Full Replace Restore */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     onClick={requestDriveSync}
                     disabled={driveLoading || !isOnline}
-                    className="p-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-45 border border-sky-500/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all min-h-[40px]"
+                    className="py-1.5 px-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:opacity-45 border border-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 text-sky-400 shrink-0 ${driveLoading ? 'animate-spin' : ''}`} />
-                    <span>Synchroniser tout</span>
+                    <RefreshCw className={`w-3 h-3 text-sky-400 shrink-0 ${driveLoading ? 'animate-spin' : ''}`} />
+                    <span>Synchro bidirectionnelle</span>
                   </button>
 
                   <button
                     onClick={requestDriveRestore}
                     disabled={driveLoading || !driveBackupMeta || !isOnline}
-                    className="p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all min-h-[40px]"
+                    className="py-1.5 px-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:opacity-45 border border-neutral-700 text-neutral-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
                   >
-                    <CloudDownload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Restaurer Drive</span>
+                    <CloudDownload className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>Remplacer local</span>
                   </button>
                 </div>
 
@@ -832,6 +933,21 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </div>
         </div>
       )}
+      {/* Google Drive Tabs / Lyrics / JSON Browser Modal */}
+      <GoogleDriveBrowserModal
+        isOpen={driveBrowserOpen}
+        onClose={() => setDriveBrowserOpen(false)}
+        initialMode={driveBrowserMode}
+        googleUser={googleUser}
+        hasDriveToken={hasDriveToken}
+        onGoogleAuthUpdated={onGoogleAuthUpdated}
+        settings={settings}
+        currentInstrumentId={currentInstrumentId}
+        onSongsImported={() => {
+          setDbStats(tunerDatabase.getStats());
+          setDriveStatusMsg('Tabs / paroles importés depuis Google Drive et sauvegardés localement.');
+        }}
+      />
     </div>
   );
 };

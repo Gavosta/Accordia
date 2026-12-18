@@ -915,6 +915,14 @@ export default function App() {
           setActiveTab('tuner');
         }}
         a4Frequency={settings.a4Frequency}
+        googleUser={googleUser}
+        hasDriveToken={hasDriveToken}
+        onGoogleAuthUpdated={(user, tokenReady) => {
+          setGoogleUser(user);
+          setHasDriveToken(tokenReady);
+        }}
+        settings={settings}
+        currentInstrumentId={currentInstrument.id}
       />
 
       <BottomTabBar
