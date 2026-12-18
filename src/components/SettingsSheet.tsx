@@ -125,9 +125,24 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     try {
       const res = await signInWithGoogleDrive();
       onGoogleAuthUpdated?.(res.user, true);
-      const meta = await getDriveBackupMetadata(res.accessToken);
-      setDriveBackupMeta(meta);
-      setDriveStatusMsg(`Connecté avec ${res.user.email || 'Google'}.`);
+
+      // Automatically retrieve and merge tabs, songs, lyrics, custom tunings, sessions & studio recordings from Google Drive
+      const syncRes = await performFullBidirectionalDriveSync(
+        settings,
+        currentInstrumentId,
+        res.accessToken
+      );
+      if (syncRes.mergedPayload.settings) {
+        onUpdateSettings(syncRes.mergedPayload.settings);
+      }
+      if (syncRes.mergedPayload.currentInstrumentId && onSelectInstrumentId) {
+        onSelectInstrumentId(syncRes.mergedPayload.currentInstrumentId);
+      }
+      setDriveBackupMeta(syncRes.metadata);
+      setDbStats(tunerDatabase.getStats());
+      setDriveStatusMsg(
+        `Connecté (${res.user.email || 'Google'}) & données récupérées : ${syncRes.songsCount} tab(s)/chanson(s), ${syncRes.recordingsCount} enregistrement(s), ${syncRes.instrumentsCount} accordage(s).`
+      );
     } catch (err: any) {
       setDriveError(err?.message || 'Échec de connexion avec Google.');
     } finally {
@@ -498,7 +513,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     Mise à jour de l&apos;application
                   </h3>
                   <p className="text-[11px] text-neutral-400 truncate">
-                    Mise à jour directe sur mobile/tablette sans réinstaller l&apos;APK
+                    Mise à jour directe sur mobile/tablette ou installeur Windows
                   </p>
                 </div>
               </div>

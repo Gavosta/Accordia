@@ -18,6 +18,18 @@ interface GithubOtaPluginInterface {
 
 const GithubOta = registerPlugin<GithubOtaPluginInterface>('GithubOta');
 
+interface AccordiaDesktopBridge {
+  isDesktop?: boolean;
+  platform?: string;
+  openExternal?: (url: string) => Promise<boolean>;
+}
+
+function getDesktopBridge(): AccordiaDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { accordiaDesktop?: AccordiaDesktopBridge }).accordiaDesktop;
+  return bridge?.isDesktop ? bridge : null;
+}
+
 export interface GithubReleaseUpdateInfo {
   hasUpdate: boolean;
   currentVersion: string;
@@ -27,6 +39,7 @@ export interface GithubReleaseUpdateInfo {
   releaseHtmlUrl: string;
   bundleUrl: string | null;
   apkUrl: string | null;
+  exeUrl: string | null;
   repo: string;
 }
 
@@ -79,11 +92,13 @@ export function getConfiguredGithubRepo(): string {
 export async function getCurrentInstalledVersionInfo(): Promise<{
   version: string;
   isNativeAndroid: boolean;
+  isWindowsDesktop: boolean;
   isUsingOtaBundle: boolean;
 }> {
   const buildVersion =
     sanitizeVersion(import.meta.env.VITE_APP_VERSION as string | undefined) || DEFAULT_APP_VERSION;
   const isNative = Capacitor.isNativePlatform();
+  const isWindowsDesktop = Boolean(getDesktopBridge());
 
   if (isNative) {
     try {
@@ -91,12 +106,14 @@ export async function getCurrentInstalledVersionInfo(): Promise<{
       return {
         version: sanitizeVersion(info.activeVersion) || buildVersion,
         isNativeAndroid: true,
+        isWindowsDesktop: false,
         isUsingOtaBundle: Boolean(info.isUsingOtaBundle)
       };
     } catch {
       return {
         version: buildVersion,
         isNativeAndroid: true,
+        isWindowsDesktop: false,
         isUsingOtaBundle: false
       };
     }
@@ -105,6 +122,7 @@ export async function getCurrentInstalledVersionInfo(): Promise<{
   return {
     version: buildVersion,
     isNativeAndroid: false,
+    isWindowsDesktop,
     isUsingOtaBundle: false
   };
 }
@@ -132,7 +150,7 @@ function isVersionNewer(candidate: string, current: string): boolean {
 }
 
 /**
- * Check latest published app release + OTA web bundle
+ * Check latest published app release + OTA web bundle + Windows installer
  */
 export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInfo> {
   const repo = getConfiguredGithubRepo();
@@ -159,17 +177,22 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
 
   const bundleAsset = assets.find(a => a.name === 'web-update-bundle.zip');
   const apkAsset = assets.find(a => a.name.endsWith('.apk'));
+  const exeAsset =
+    assets.find(a => /setup.*\.exe$/i.test(a.name)) ||
+    assets.find(a => a.name.toLowerCase().endsWith('.exe'));
   const manifestAsset = assets.find(a => a.name === 'update-manifest.json');
 
   const nameVersionMatch = typeof release.name === 'string' ? release.name.match(/v?(\d+\.\d+\.\d+)/i) : null;
+  const tagVersionMatch = typeof release.tag_name === 'string' ? release.tag_name.match(/v?(\d+\.\d+\.\d+)/i) : null;
   let latestVersion: string =
     sanitizeVersion(release.tag_name) ||
+    (tagVersionMatch ? tagVersionMatch[1] : null) ||
     (nameVersionMatch ? nameVersionMatch[1] : null) ||
     envInfo.version;
   let releaseNotes: string = release.body || '';
   let publishedAt: string = release.published_at || new Date().toISOString();
 
-  // Read embedded version inside update-manifest.json if available
+  // Read embedded version inside update-manifest.json if accessible
   if (manifestAsset?.browser_download_url) {
     try {
       const mRes = await fetch(manifestAsset.browser_download_url, { cache: 'no-store' });
@@ -180,7 +203,7 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
         if (manifest.publishedAt) publishedAt = String(manifest.publishedAt);
       }
     } catch {
-      // Fallback to release tag/name
+      // Fallback to release tag/name when browser CORS blocks githubusercontent asset download
     }
   }
 
@@ -192,15 +215,16 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
     latestVersion,
     publishedAt,
     releaseNotes,
-    releaseHtmlUrl: '',
+    releaseHtmlUrl: release.html_url || '',
     bundleUrl: bundleAsset?.browser_download_url || null,
     apkUrl: apkAsset?.browser_download_url || null,
+    exeUrl: exeAsset?.browser_download_url || null,
     repo: ''
   };
 }
 
 /**
- * Apply Over-The-Air update inside the installed app without re-downloading the APK
+ * Apply Over-The-Air update inside the installed Android app, or launch Windows installer download
  */
 export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promise<string> {
   if (Capacitor.isNativePlatform()) {
@@ -212,6 +236,12 @@ export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promi
       version: info.latestVersion
     });
     return `Mise à jour ${result.version} appliquée en direct !`;
+  }
+
+  const desktop = getDesktopBridge();
+  if (desktop?.openExternal && (info.exeUrl || info.releaseHtmlUrl)) {
+    await desktop.openExternal(info.exeUrl || info.releaseHtmlUrl);
+    return `Téléchargement de la version Windows v${info.latestVersion} lancé !`;
   }
 
   // Web / PWA fallback: clear caches and reload cleanly

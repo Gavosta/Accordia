@@ -1,0 +1,63 @@
+{
+  "name": "accordia-desktop",
+  "version": "1.0.0",
+  "description": "Accordia - Accordeur de précision, tablatures, accords et synchronisation Google Drive pour Windows",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.accordia.desktop",
+    "productName": "Accordia",
+    "copyright": "Copyright © Accordia",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      {
+        "from": "../dist",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "../public/favicon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Accordia",
+      "artifactName": "Accordia-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Accordia-Portable.${ext}"
+    }
+  }
+}

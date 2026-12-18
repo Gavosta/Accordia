@@ -22,4 +22,8 @@ android/capacitor-cordova-android-plugins/build/
 public/assets/aistudio/
 android/app/src/main/assets/public/assets/aistudio/
 
+# Windows desktop build artifacts
+desktop/release/
+desktop/dist/
+
 

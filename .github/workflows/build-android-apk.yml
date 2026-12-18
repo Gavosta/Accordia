@@ -1,4 +1,4 @@
-name: Build & Release Android APK + OTA Update
+name: Build & Release Android APK + Windows EXE + OTA Update
 
 on:
   push:
@@ -10,12 +10,32 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-release:
-    name: Build Android APK & Publish GitHub Release
+  compute-version:
+    name: Determine Release Version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      run_number: ${{ github.run_number }}
+    steps:
+      - name: Compute semantic version and tag
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            VER="1.0.${GITHUB_RUN_NUMBER}"
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VER} (tag: ${TAG})"
 
-    permissions:
-      contents: write
+  build-android:
+    name: Build Android APK & OTA Bundle
+    needs: compute-version
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -44,7 +64,7 @@ jobs:
       - name: Vite production build
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
-          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version }}
         run: npm run build
 
       - name: Package OTA bundle
@@ -52,26 +72,107 @@ jobs:
 
       - name: Create update manifest
         env:
-          RUN_NUMBER: ${{ github.run_number }}
-        run: printf '{"version":"1.0.%s","runNumber":%s,"commit":"%s","bundleAssetName":"web-update-bundle.zip","apkAssetName":"Accordeur-Virtuose.apk"}' "$RUN_NUMBER" "$RUN_NUMBER" "${GITHUB_SHA::7}" > update-manifest.json
+          APP_VERSION: ${{ needs.compute-version.outputs.version }}
+          RUN_NUMBER: ${{ needs.compute-version.outputs.run_number }}
+        run: printf '{"version":"%s","runNumber":%s,"commit":"%s","bundleAssetName":"web-update-bundle.zip","apkAssetName":"Accordia.apk","winSetupAssetName":"Accordia-Setup.exe","winPortableAssetName":"Accordia-Portable.exe"}' "$APP_VERSION" "$RUN_NUMBER" "${GITHUB_SHA::7}" > update-manifest.json
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
       - name: Build Android APK
-        run: cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug -PappVersionCode=${{ needs.compute-version.outputs.run_number }} -PappVersionName=${{ needs.compute-version.outputs.version }} --no-daemon --stacktrace
 
       - name: Prepare APK asset
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Accordeur-Virtuose.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Accordia.apk
+
+      - name: Upload Android & OTA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-assets
+          path: |
+            Accordia.apk
+            web-update-bundle.zip
+            update-manifest.json
+
+  build-windows:
+    name: Build Windows Executables (.exe)
+    needs: compute-version
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Vite production build for Windows
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version }}
+        run: npm run build
+
+      - name: Install Desktop Electron dependencies & stamp version
+        working-directory: desktop
+        env:
+          APP_VERSION: ${{ needs.compute-version.outputs.version }}
+        run: |
+          npm install --no-audit --no-fund
+          npm version $env:APP_VERSION --no-git-tag-version --allow-same-version
+
+      - name: Package Windows Setup & Portable EXE
+        working-directory: desktop
+        run: npm run dist:win
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            desktop/release/Accordia-Setup.exe
+            desktop/release/Accordia-Portable.exe
+
+  publish-release:
+    name: Publish Versioned GitHub Release
+    needs: [compute-version, build-android, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Android & OTA artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release-assets
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: latest
-          name: Accordeur Virtuose v1.0.${{ github.run_number }}
-          body: Telechargez Accordeur-Virtuose.apk et installez-le sur Android.
+          tag_name: ${{ needs.compute-version.outputs.tag }}
+          name: Accordia v${{ needs.compute-version.outputs.version }}
+          body: |
+            ### Accordia v${{ needs.compute-version.outputs.version }}
+            - **Windows** : téléchargez `Accordia-Setup.exe` (installeur) ou `Accordia-Portable.exe` (sans installation). Connectez-vous avec votre compte Google dans **Paramètres** pour récupérer vos tablatures, chansons, accordages et enregistrements.
+            - **Android** : téléchargez `Accordia.apk` ou mettez à jour en direct depuis l'application (**Paramètres → Mise à jour de l'application**).
           make_latest: true
           files: |
-            Accordeur-Virtuose.apk
-            web-update-bundle.zip
-            update-manifest.json
+            release-assets/Accordia.apk
+            release-assets/Accordia-Setup.exe
+            release-assets/Accordia-Portable.exe
+            release-assets/web-update-bundle.zip
+            release-assets/update-manifest.json
