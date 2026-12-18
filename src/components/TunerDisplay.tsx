@@ -15,9 +15,7 @@ import {
   SlidersHorizontal,
   BookmarkPlus,
   ArrowLeftRight,
-  Music,
   Guitar,
-  LayoutGrid,
   Cloud,
   Wifi,
   WifiOff,
@@ -138,33 +136,6 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
 
         {/* Header Right Actions (Compact on mobile, expanded on tablet/desktop) */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <button
-            onClick={onOpenStudio}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 active:scale-95 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-all min-h-[36px]"
-            title="Studio d'Enregistrement & Détection d'Accords"
-          >
-            <span className="w-2 h-2 rounded-full bg-rose-500" />
-            <span>Studio</span>
-          </button>
-
-          <button
-            onClick={onOpenChordLibrary}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 active:scale-95 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-all min-h-[36px]"
-            title="Dictionnaire d'Accords Multi-Instruments"
-          >
-            <Music className="w-4 h-4 text-amber-400" />
-            <span>Accords</span>
-          </button>
-
-          <button
-            onClick={onOpenChordChart || onOpenScaleLibrary}
-            className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 active:scale-95 text-purple-300 border border-purple-500/30 text-xs font-semibold transition-all min-h-[36px]"
-            title="Chart avec tous les accords (Grille 132 & accords par gamme)"
-          >
-            <LayoutGrid className="w-4 h-4 text-purple-400" />
-            <span>Chart</span>
-          </button>
-
           {/* Google Account / Offline / Drive Sync indicator button */}
           <button
             onClick={onOpenSettings}
