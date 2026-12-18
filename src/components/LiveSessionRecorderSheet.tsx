@@ -99,6 +99,10 @@ export const LiveSessionRecorderSheet: React.FC<LiveSessionRecorderSheetProps> =
       setMicError(null);
       let stream = externalMediaStream || internalStream;
       if (!stream) {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setMicError('Microphone indisponible dans cet environnement.');
+          return;
+        }
         stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
         });
@@ -164,7 +168,7 @@ export const LiveSessionRecorderSheet: React.FC<LiveSessionRecorderSheetProps> =
 
       animFrameRef.current = requestAnimationFrame(loop);
     } catch (err: unknown) {
-      console.error('Audio capture error', err);
+      console.warn('Audio capture unavailable:', err);
       setMicError('Veuillez autoriser l\'accès au microphone pour détecter les accords.');
     }
   };

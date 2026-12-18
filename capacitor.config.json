@@ -1,6 +1,6 @@
 {
   "appId": "com.accordeurvirtuose.app",
-  "appName": "Accordeur Virtuose",
+  "appName": "Accordia",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

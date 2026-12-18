@@ -1,18 +1,36 @@
 {
-  "name": "Accordeur Virtuose - Tuner & Tempéraments",
-  "short_name": "Accordeur",
+  "name": "Accordia - Tuner & Tempéraments",
+  "short_name": "Accordia",
   "description": "Accordeur chromatique de précision, dictionnaire d'accords avec frettes, lecteur de tablatures avec transposition et import PDF OCR.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0a0a0c",
-  "theme_color": "#0a0a0c",
+  "theme_color": "#1D42A6",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

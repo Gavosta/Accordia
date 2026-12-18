@@ -15,9 +15,7 @@ import {
   SlidersHorizontal,
   BookmarkPlus,
   ArrowLeftRight,
-  Radio,
   Music,
-  Activity,
   Guitar,
   LayoutGrid,
   Cloud,
@@ -77,12 +75,10 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
   onOpenInstrumentSheet,
   onOpenTemperamentSheet,
   onOpenTranspositionSheet,
-  onOpenToneGenSheet,
   onOpenChordLibrary,
   onOpenChordChart,
   onOpenScaleLibrary,
   onOpenStudio,
-  onOpenMetronome,
   onOpenSettings,
   onSaveCurrentSession,
   canSaveCurrentSession,
@@ -114,22 +110,29 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
     <div className="flex flex-col min-h-[calc(100vh-4rem)] max-w-lg md:max-w-2xl mx-auto w-full px-3 sm:px-5 pt-safe-header pb-24">
       {/* Top Bar Contract: Brand + Uncluttered Quick Actions (Protected from mobile status bar) */}
       <header className="flex items-center justify-between gap-2 py-2 border-b border-neutral-800/80 mb-3">
-        <div className="flex flex-col min-w-0">
-          <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5 truncate">
-            <span className="truncate">ACCORDEUR VIRTUOSE</span>
-          </h1>
-          <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-neutral-400 font-mono truncate">
-            <span>{settings.a4Frequency} Hz</span>
-            <span>·</span>
-            <span className="truncate">{currentTemp.shortName}</span>
-            {hasTransposition && (
-              <>
-                <span>·</span>
-                <span className="text-sky-400 shrink-0">
-                  {selectedCapoFret > 0 ? `Capo ${selectedCapoFret}` : activeTransInst.keyName}
-                </span>
-              </>
-            )}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/icon-192.png"
+            alt="Accordia"
+            className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
+          />
+          <div className="flex flex-col min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5 truncate">
+              <span className="truncate">ACCORDIA</span>
+            </h1>
+            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-neutral-400 font-mono truncate">
+              <span>{settings.a4Frequency} Hz</span>
+              <span>·</span>
+              <span className="truncate">{currentTemp.shortName}</span>
+              {hasTransposition && (
+                <>
+                  <span>·</span>
+                  <span className="text-sky-400 shrink-0">
+                    {selectedCapoFret > 0 ? `Capo ${selectedCapoFret}` : activeTransInst.keyName}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -160,25 +163,6 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
           >
             <LayoutGrid className="w-4 h-4 text-purple-400" />
             <span>Chart</span>
-          </button>
-
-          <button
-            onClick={onOpenToneGenSheet}
-            className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-neutral-400 hover:text-sky-300 hover:bg-neutral-800/80 transition-colors"
-            title="Diapason de référence"
-            aria-label="Diapason"
-          >
-            <Radio className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={onOpenMetronome}
-            className="min-h-[36px] px-2 rounded-xl flex items-center justify-center gap-1 text-neutral-400 hover:text-amber-300 hover:bg-neutral-800/80 transition-colors"
-            title="Métronome (BPM & Signatures)"
-            aria-label="Métronome"
-          >
-            <Activity className="w-4 h-4 text-amber-400" />
-            <span className="text-[11px] font-mono font-bold hidden sm:inline text-amber-300">BPM</span>
           </button>
 
           {/* Google Account / Offline / Drive Sync indicator button */}
@@ -322,15 +306,24 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             <p className="mt-0.5 text-neutral-300">
               Veuillez autoriser l&apos;accès au microphone dans votre navigateur ou sur votre mobile pour détecter l&apos;instrument en continu.
             </p>
-            {onSimulateSound && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
-                onClick={onSimulateSound}
-                className="mt-2 px-3 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                onClick={onToggleListening}
+                className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Tester avec une note synthétique</span>
+                <Mic className="w-3.5 h-3.5" />
+                <span>Réessayer le micro</span>
               </button>
-            )}
+              {onSimulateSound && (
+                <button
+                  onClick={onSimulateSound}
+                  className="px-3 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Tester avec une note synthétique</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

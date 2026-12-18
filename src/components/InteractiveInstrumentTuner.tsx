@@ -68,7 +68,7 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
     if (autoStringId) {
       return strings.find((s) => s.id === autoStringId) || null;
     }
-    if (!pitchResult || pitchResult.clarity < 0.35) return null;
+    if (!pitchResult || pitchResult.clarity < 0.55) return null;
 
     let closest: InstrumentString | null = null;
     for (const str of strings) {
@@ -87,7 +87,7 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
   const effectiveCents = pitchResult ? Math.max(-50, Math.min(50, pitchResult.cents)) : 0;
   const inTune = pitchResult ? Math.abs(pitchResult.cents) <= settings.toleranceCents : false;
   const clarity = pitchResult?.clarity ?? 0;
-  const isSignalActive = isListening && pitchResult !== null && clarity > 0.25;
+  const isSignalActive = isListening && pitchResult !== null && clarity >= 0.5;
   const trend = pitchResult?.trendCentsPerSec ?? 0;
 
   // 60fps direct SVG animation loop for needle + string vibration (ZERO React re-render lag)
@@ -113,7 +113,7 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
         : 0;
       const targetAngle = (clamped / 50) * 45;
       const diff = targetAngle - needleAngleRef.current;
-      needleAngleRef.current += Math.abs(diff) < 0.04 ? diff : diff * 0.44;
+      needleAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.16;
 
       if (needleRef.current) {
         needleRef.current.setAttribute(
@@ -516,7 +516,7 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
                 letterSpacing="1"
                 opacity="0.8"
               >
-                Virtuose
+                Accordia
               </text>
 
               <rect
@@ -552,11 +552,14 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
 
               {strings.map((str, idx) => {
                 const totalStrings = strings.length;
-                const isLeftPeg = idx < Math.ceil(totalStrings / 2);
-                const pegIndexOnSide = isLeftPeg ? idx : idx - Math.ceil(totalStrings / 2);
+                const leftCount = Math.ceil(totalStrings / 2);
+                const isLeftPeg = idx < leftCount;
                 const sideTotal = isLeftPeg
-                  ? Math.ceil(totalStrings / 2)
+                  ? leftCount
                   : Math.floor(totalStrings / 2);
+                const pegIndexOnSide = isLeftPeg
+                  ? sideTotal - 1 - idx
+                  : idx - leftCount;
 
                 const pegY = 55 + pegIndexOnSide * (120 / Math.max(1, sideTotal - 1 || 1));
                 const pegX = isLeftPeg ? 95 : 285;

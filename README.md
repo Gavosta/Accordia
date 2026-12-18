@@ -1,4 +1,4 @@
-# Accordeur Virtuose - Tuner & Tempéraments
+# Accordia - Tuner & Tempéraments
 
 Application mobile et web pour musiciens combinant accordeur de précision, tempéraments historiques, dictionnaire d'accords interactif, lecteur de tablatures/paroles avec transposition, import PDF/Image par OCR et synchronisation avec votre compte Google Drive personnel.
 

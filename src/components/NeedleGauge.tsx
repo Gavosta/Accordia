@@ -69,7 +69,7 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
       holdTimeoutRef.current = window.setTimeout(() => {
         setIsHolding(false);
         setVisualCents(0);
-      }, 1600);
+      }, 350);
     }
   }, [isActive, cents, noteName, octave, solfege, frequency, targetFrequency, engineHolding]);
 
@@ -104,8 +104,8 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
       const targetAngle = (clamped / 50) * 48;
 
       const diff = targetAngle - currentAngleRef.current;
-      // Snappy yet silky smooth interpolation (instantaneous response with zero stutter)
-      currentAngleRef.current += Math.abs(diff) < 0.04 ? diff : diff * 0.42;
+      // Calibrated analog meter damping (smooth, zero jitter)
+      currentAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.16;
 
       if (needleGroupRef.current) {
         needleGroupRef.current.style.transform = `rotate(${currentAngleRef.current.toFixed(2)}deg)`;

@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Accordeur Virtuose</string>
-    <string name="title_activity_main">Accordeur Virtuose</string>
+    <string name="app_name">Accordia</string>
+    <string name="title_activity_main">Accordia</string>
     <string name="package_name">com.accordeurvirtuose.app</string>
     <string name="custom_url_scheme">com.accordeurvirtuose.app</string>
 </resources>

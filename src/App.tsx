@@ -52,7 +52,7 @@ const DEFAULT_SETTINGS: TunerSettings = {
   notation: 'international',
   toleranceCents: 3,
   displayMode: 'needle',
-  sensitivity: 0.85,
+  sensitivity: 0.7,
   autoStringDetect: true,
   transpositionKey: 'C',
   transpositionSemitones: 0,
@@ -131,6 +131,7 @@ export default function App() {
   const engineRef = useRef<AudioPitchEngine | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const userStoppedRef = useRef(false);
+  const autoActivatedMicRef = useRef(false);
   const lastUiPublishedAtRef = useRef<number>(0);
   const lastPublishedRef = useRef<PitchDetectionResult | null>(null);
   const lastSoundAtRef = useRef(0);
@@ -251,19 +252,45 @@ export default function App() {
     setIsJournalSheetOpen(true);
   };
 
-  // Start microphone engine (auto-called at launch & on gesture recovery)
-  const startListening = async () => {
+  const isMicAccessIssue = (err: unknown): boolean => {
+    if (err instanceof DOMException) {
+      return (
+        err.name === 'NotAllowedError' ||
+        err.name === 'PermissionDeniedError' ||
+        err.name === 'NotFoundError' ||
+        err.name === 'NotReadableError' ||
+        err.name === 'AbortError'
+      );
+    }
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    return msg.includes('permission') || msg.includes('denied') || msg.includes('not allowed');
+  };
+
+  // Start microphone engine (auto-called when permission is granted, or on explicit user tap)
+  const startListening = async (options?: { silent?: boolean }) => {
     try {
       setHasMicPermissionError(false);
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        if (!options?.silent) {
+          setHasMicPermissionError(true);
+        }
+        setIsListening(false);
+        return;
+      }
       if (!engineRef.current) {
         engineRef.current = new AudioPitchEngine();
       }
       await engineRef.current.start();
+      autoActivatedMicRef.current = true;
       setIsListening(true);
     } catch (err) {
-      console.error('Microphone error:', err);
-      setHasMicPermissionError(true);
       setIsListening(false);
+      if (!isMicAccessIssue(err)) {
+        console.warn('Microphone error:', err);
+      }
+      if (!options?.silent) {
+        setHasMicPermissionError(true);
+      }
     }
   };
 
@@ -284,24 +311,62 @@ export default function App() {
       setAutoStringId(null);
     } else {
       userStoppedRef.current = false;
-      await startListening();
+      await startListening({ silent: false });
     }
   };
 
-  // Always listening: start the microphone as soon as the app opens
+  // Auto-start listening only if microphone permission is already granted (avoids Permission denied errors on boot)
   useEffect(() => {
-    startListening();
+    let active = true;
+    let permissionStatus: PermissionStatus | null = null;
+
+    const initMicIfGranted = async () => {
+      if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+        return;
+      }
+      try {
+        permissionStatus = await navigator.permissions.query({
+          name: 'microphone' as PermissionName
+        });
+        if (!active) return;
+
+        if (permissionStatus.state === 'granted' && !userStoppedRef.current) {
+          await startListening({ silent: true });
+        }
+
+        permissionStatus.onchange = () => {
+          if (!active || !permissionStatus) return;
+          if (permissionStatus.state === 'granted' && !userStoppedRef.current) {
+            startListening({ silent: true }).catch(() => undefined);
+          } else if (permissionStatus.state === 'denied') {
+            autoActivatedMicRef.current = false;
+            setIsListening(false);
+          }
+        };
+      } catch {
+        // Permissions API for 'microphone' is unsupported in this browser; wait for user gesture
+      }
+    };
+
+    initMicIfGranted();
+
+    return () => {
+      active = false;
+      if (permissionStatus) {
+        permissionStatus.onchange = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep the microphone alive continuously on mobile (resume AudioContext / recover stream)
+  // Keep the microphone alive continuously on mobile once activated (resume AudioContext / recover stream)
   useEffect(() => {
     const check = () => {
       if (userStoppedRef.current) return;
       if (isListening) {
         engineRef.current?.keepAlive().catch(() => undefined);
-      } else if (!hasMicPermissionError) {
-        startListening().catch(() => undefined);
+      } else if (!hasMicPermissionError && autoActivatedMicRef.current) {
+        startListening({ silent: true }).catch(() => undefined);
       }
     };
 
@@ -343,15 +408,15 @@ export default function App() {
         prev.inTune !== next.inTune ||
         prev.isHolding !== next.isHolding;
 
-      // Throttle React text re-renders to ~22fps unless note/state changed, keeping mobile CPU silky smooth
-      if (!discreteChanged && now - lastUiPublishedAtRef.current < 45) {
+      // Throttle React text re-renders to ~15fps unless note/state changed, keeping digits readable and CPU cool
+      if (!discreteChanged && now - lastUiPublishedAtRef.current < 65) {
         return;
       }
       if (
         !discreteChanged &&
         prev &&
-        Math.abs(prev.cents - next.cents) < 0.2 &&
-        Math.abs((prev.trendCentsPerSec || 0) - (next.trendCentsPerSec || 0)) < 3
+        Math.abs(prev.cents - next.cents) < 0.3 &&
+        Math.abs((prev.trendCentsPerSec || 0) - (next.trendCentsPerSec || 0)) < 4
       ) {
         return;
       }
@@ -387,7 +452,12 @@ export default function App() {
       const detected = engineRef.current.detectPitch(settings.sensitivity);
 
       if (!detected || detected.frequency <= 0) {
-        if (autoLockRef.current && now - lastSoundAtRef.current > 1600) {
+        livePitchRef.current = null;
+        if (lastPublishedRef.current !== null) {
+          lastPublishedRef.current = null;
+          setPitchResult(null);
+        }
+        if (autoLockRef.current && now - lastSoundAtRef.current > 1200) {
           autoLockRef.current = null;
           autoPendingRef.current = { id: null, count: 0 };
           setAutoStringId(null);
@@ -425,7 +495,7 @@ export default function App() {
             const pending = autoPendingRef.current;
             const count = pending.id === nearest.str.id ? pending.count + 1 : 1;
             autoPendingRef.current = { id: nearest.str.id, count };
-            if (count >= 3) {
+            if (count >= 4) {
               autoLockRef.current = nearest.str.id;
               autoPendingRef.current = { id: null, count: 0 };
             }
