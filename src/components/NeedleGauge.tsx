@@ -48,6 +48,7 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
   const currentAngleRef = useRef<number>(0);
   const targetCentsRef = useRef<number>(0);
   const effectiveActiveRef = useRef<boolean>(false);
+  const isActiveRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (isActive) {
@@ -87,25 +88,33 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
 
   targetCentsRef.current = currentCents;
   effectiveActiveRef.current = effectiveActive;
+  isActiveRef.current = isActive;
 
-  // Dedicated 60fps needle glide loop (zero CSS lag, zero React re-render overhead)
+  // Dedicated 60fps needle glide loop (never restarts on active toggles)
   useEffect(() => {
     let rafId = 0;
 
     const animateNeedle = () => {
       rafId = requestAnimationFrame(animateNeedle);
-      const liveCents = livePitchRef?.current && isActive
-        ? livePitchRef.current.cents
-        : targetCentsRef.current;
+      const liveCents =
+        livePitchRef?.current && isActiveRef.current
+          ? livePitchRef.current.cents
+          : targetCentsRef.current;
 
-      const clamped = effectiveActiveRef.current
-        ? Math.max(-50, Math.min(50, liveCents))
-        : 0;
-      const targetAngle = (clamped / 50) * 48;
+      let targetAngle = 0;
+      if (effectiveActiveRef.current) {
+        const absCents = Math.abs(liveCents);
+        if (absCents <= 50) {
+          targetAngle = (liveCents / 50) * 48;
+        } else {
+          // Soft compression beyond +-50 cents so detuning from E2 (+200c) to D2 still shows live motion
+          targetAngle = Math.sign(liveCents) * (48 + 7 * Math.tanh((absCents - 50) / 120));
+        }
+      }
 
       const diff = targetAngle - currentAngleRef.current;
       // Calibrated analog meter damping (smooth, zero jitter)
-      currentAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.16;
+      currentAngleRef.current += Math.abs(diff) < 0.05 ? diff : diff * 0.18;
 
       if (needleGroupRef.current) {
         needleGroupRef.current.style.transform = `rotate(${currentAngleRef.current.toFixed(2)}deg)`;
@@ -114,7 +123,7 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
 
     rafId = requestAnimationFrame(animateNeedle);
     return () => cancelAnimationFrame(rafId);
-  }, [livePitchRef, isActive]);
+  }, [livePitchRef]);
 
   const displayTitle = notation === 'solfege'
     ? (isActive ? solfege : visualNote.solfege)

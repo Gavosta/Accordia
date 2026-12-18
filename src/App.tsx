@@ -445,11 +445,24 @@ export default function App() {
       return best;
     };
 
+    const manualSelectedStr = selectedStringId
+      ? currentInstrument.strings.find((s) => s.id === selectedStringId) || null
+      : null;
+    const manualHintFreq = manualSelectedStr
+      ? getTemperamentFrequency(
+          manualSelectedStr.note,
+          manualSelectedStr.octave,
+          settings.a4Frequency,
+          settings.temperamentId,
+          settings.temperamentRoot
+        ) * transpositionFactor
+      : undefined;
+
     const loop = (now: number) => {
       if (!active || !engineRef.current) return;
       animFrameRef.current = requestAnimationFrame(loop);
 
-      const detected = engineRef.current.detectPitch(settings.sensitivity);
+      const detected = engineRef.current.detectPitch(settings.sensitivity, manualHintFreq);
 
       if (!detected || detected.frequency <= 0) {
         livePitchRef.current = null;
@@ -457,7 +470,7 @@ export default function App() {
           lastPublishedRef.current = null;
           setPitchResult(null);
         }
-        if (autoLockRef.current && now - lastSoundAtRef.current > 1200) {
+        if (autoLockRef.current && now - lastSoundAtRef.current > 900) {
           autoLockRef.current = null;
           autoPendingRef.current = { id: null, count: 0 };
           setAutoStringId(null);
@@ -470,20 +483,10 @@ export default function App() {
       let targetFreq = 0;
       let cents = 0;
 
-      if (selectedStringId) {
-        const manual = currentInstrument.strings.find((s) => s.id === selectedStringId) || null;
-        if (manual) {
-          tuningString = manual;
-          targetFreq =
-            getTemperamentFrequency(
-              manual.note,
-              manual.octave,
-              settings.a4Frequency,
-              settings.temperamentId,
-              settings.temperamentRoot
-            ) * transpositionFactor;
-          cents = 1200 * (Math.log(detected.frequency / targetFreq) / Math.LN2);
-        }
+      if (manualSelectedStr && manualHintFreq) {
+        tuningString = manualSelectedStr;
+        targetFreq = manualHintFreq;
+        cents = 1200 * (Math.log(detected.frequency / targetFreq) / Math.LN2);
       } else if (currentInstrument.strings.length > 0) {
         const nearest = findNearestString(detected.frequency);
         if (nearest && Math.abs(nearest.cents) <= 350) {
@@ -495,7 +498,7 @@ export default function App() {
             const pending = autoPendingRef.current;
             const count = pending.id === nearest.str.id ? pending.count + 1 : 1;
             autoPendingRef.current = { id: nearest.str.id, count };
-            if (count >= 4) {
+            if (count >= 2) {
               autoLockRef.current = nearest.str.id;
               autoPendingRef.current = { id: null, count: 0 };
             }
@@ -517,7 +520,6 @@ export default function App() {
       }
 
       if (tuningString) {
-        cents = Math.max(-50, Math.min(50, cents));
         const inTune = Math.abs(cents) <= settings.toleranceCents;
         const str = tuningString;
 

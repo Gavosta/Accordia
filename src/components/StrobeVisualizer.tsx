@@ -28,7 +28,8 @@ export const StrobeVisualizer: React.FC<StrobeVisualizerProps> = ({
       lastTime = time;
 
       // Speed is proportional to cents offset. If within 0.5 cents, speed is practically zero.
-      const speed = isActive ? cents * 45 : 0;
+      const clampedCents = Math.max(-60, Math.min(60, cents));
+      const speed = isActive ? clampedCents * 45 : 0;
       offsetRef.current += speed * dt;
 
       const width = canvas.width;

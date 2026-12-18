@@ -33,6 +33,7 @@ export class AudioPitchEngine {
   private buffer: Float32Array = new Float32Array(8192);
   private dec: Float32Array = new Float32Array(0);
   private nsdf: Float32Array = new Float32Array(0);
+  private hannWindow: Float32Array = new Float32Array(0);
   private isRunning = false;
   private startPromise: Promise<void> | null = null;
   private silentFrames = 0;
@@ -46,7 +47,8 @@ export class AudioPitchEngine {
   private isNoteActive = false;
   private lastDetectedFreq = 0;
   private framesSinceLastDetection = 0;
-  private maxHoldFrames = 45; // ~0.75s hold during decay
+  private lastValidDetectionAt = 0;
+  private readonly maxHoldMs = 800; // ~0.8s hold during string decay regardless of 60Hz/120Hz display
 
   // Consecutive-frame onset & note-switch confirmation (prevents transient wandering)
   private onsetFreq = 0;
@@ -116,10 +118,10 @@ export class AudioPitchEngine {
       this.preampGain = this.audioContext.createGain();
       this.preampGain.gain.setValueAtTime(this.currentGain, this.audioContext.currentTime);
 
-      // 1. Highpass at 26Hz to remove DC offset, AC hum, & handling rumble while keeping low B0 (30.87Hz)
+      // 1. Highpass at 24Hz to remove DC offset, AC hum, & handling rumble while keeping low D2/B0 strong
       this.highpassFilter = this.audioContext.createBiquadFilter();
       this.highpassFilter.type = 'highpass';
-      this.highpassFilter.frequency.setValueAtTime(26, this.audioContext.currentTime);
+      this.highpassFilter.frequency.setValueAtTime(24, this.audioContext.currentTime);
       this.highpassFilter.Q.setValueAtTime(0.707, this.audioContext.currentTime);
 
       // 2. Lowpass at 1800Hz to suppress pick transient noise & upper aliasing harmonics
@@ -201,7 +203,7 @@ export class AudioPitchEngine {
     const tracks = this.mediaStream ? this.mediaStream.getAudioTracks() : [];
     const trackDead = tracks.length === 0 || tracks.every((t) => t.readyState === 'ended');
     const contextDead = this.audioContext.state === 'closed';
-    const stuckSilent = this.silentFrames > 180;
+    const stuckSilent = this.silentFrames > 300;
 
     if ((trackDead || contextDead || stuckSilent) && Date.now() - this.lastRestartAt > 3500) {
       this.lastRestartAt = Date.now();
@@ -231,6 +233,7 @@ export class AudioPitchEngine {
     this.smoothedTrendCentsPerSec = 0;
     this.lastFreqTimestamp = 0;
     this.framesSinceLastDetection = 0;
+    this.lastValidDetectionAt = 0;
     this.onsetFreq = 0;
     this.onsetCount = 0;
     this.switchFreq = 0;
@@ -269,13 +272,49 @@ export class AudioPitchEngine {
   }
 
   /**
+   * Fast Hann-windowed Goertzel magnitude at targetFreq for octave disambiguation
+   * (prevents D2=73.4Hz from locking onto 2nd harmonic D3=146.8Hz without hurting real D3).
+   */
+  private goertzelMagnitude(sampleRate: number, targetFreq: number, len: number): number {
+    if (targetFreq <= 0 || len < 64) return 0;
+    if (this.hannWindow.length !== len) {
+      this.hannWindow = new Float32Array(len);
+      const factor = (2 * Math.PI) / (len - 1);
+      for (let i = 0; i < len; i++) {
+        this.hannWindow[i] = 0.5 * (1 - Math.cos(factor * i));
+      }
+    }
+
+    const buf = this.buffer;
+    const win = this.hannWindow;
+    const omega = (2 * Math.PI * targetFreq) / sampleRate;
+    const coeff = 2 * Math.cos(omega);
+    let s0 = 0;
+    let s1 = 0;
+    let s2 = 0;
+
+    for (let i = 0; i < len; i++) {
+      s0 = buf[i] * win[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+
+    const power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    return power > 0 ? Math.sqrt(power) / len : 0;
+  }
+
+  /**
    * High-precision McLeod Pitch Method (NSDF):
-   * - Decimates to ~11kHz with boxcar averaging
-   * - Computes NSDF over ~82ms correlation window
-   * - Strict clarity gate (>= 0.72 onset / >= 0.58 sustain) & 0.93 peak threshold
+   * - Decimates to ~11kHz with DC removal
+   * - Computes NSDF over ~106ms correlation window for low-bass & Drop D accuracy
+   * - Hann-windowed Goertzel sub-harmonic verification to prevent octave locks (e.g. D2 vs D3)
    * - Full-rate stride-1 parabolic refinement around the chosen lag
    */
-  private estimatePitch(sampleRate: number, minClarity: number): { freq: number; clarity: number } | null {
+  private estimatePitch(
+    sampleRate: number,
+    minClarity: number,
+    targetHintFreq?: number
+  ): { freq: number; clarity: number } | null {
     const buf = this.buffer;
     const n = buf.length;
     const D = Math.max(2, Math.round(sampleRate / 11025));
@@ -283,11 +322,18 @@ export class AudioPitchEngine {
     if (this.dec.length !== L) this.dec = new Float32Array(L);
     const dec = this.dec;
 
+    let decMean = 0;
     for (let i = 0; i < L; i++) {
       let sum = 0;
       const base = i * D;
       for (let k = 0; k < D; k++) sum += buf[base + k];
-      dec[i] = sum / D;
+      const v = sum / D;
+      dec[i] = v;
+      decMean += v;
+    }
+    decMean /= L;
+    if (Math.abs(decMean) > 1e-6) {
+      for (let i = 0; i < L; i++) dec[i] -= decMean;
     }
 
     const sr = sampleRate / D;
@@ -297,7 +343,7 @@ export class AudioPitchEngine {
 
     if (this.nsdf.length < maxTau + 2) this.nsdf = new Float32Array(maxTau + 2);
     const nsdf = this.nsdf;
-    const windowEnd = Math.min(L - maxTau, 900);
+    const windowEnd = Math.min(L - maxTau, 1280);
 
     for (let tau = 0; tau <= maxTau; tau++) {
       let r = 0;
@@ -346,13 +392,74 @@ export class AudioPitchEngine {
       }
     }
 
-    // Continuity lock prevents sudden octave flips while a string decays
+    // Continuity lock prevents sudden jitter while a string decays
     if (this.isNoteActive && this.lastDetectedFreq > 0) {
       for (let i = 0; i < peaks.length; i++) {
         const p = peaks[i];
         if (Math.abs(sr / p / this.lastDetectedFreq - 1) < 0.06 && nsdf[p] >= 0.78 * globalMax) {
           chosen = p;
           break;
+        }
+      }
+    }
+
+    // Sub-harmonic / fundamental verification (critical for Drop D 73.4Hz vs 146.8Hz and Bass strings)
+    const goertzelLen = Math.min(n, 4096);
+    const chosenFreq = sr / chosen;
+
+    const findPeakNearLag = (targetLag: number, minRatio: number): number | null => {
+      let bestPeak: number | null = null;
+      let bestScore = 0;
+      for (let i = 0; i < peaks.length; i++) {
+        const p = peaks[i];
+        if (Math.abs(p - targetLag) <= Math.max(3, targetLag * 0.08) && nsdf[p] >= minRatio * globalMax) {
+          if (nsdf[p] > bestScore) {
+            bestScore = nsdf[p];
+            bestPeak = p;
+          }
+        }
+      }
+      return bestPeak;
+    };
+
+    // If user manually selected a target string (e.g. Drop D 6th string D2), prefer its octave peak
+    if (targetHintFreq && targetHintFreq > 28) {
+      const hintLag = sr / targetHintFreq;
+      const nearHint = findPeakNearLag(hintLag, 0.68);
+      if (nearHint !== null && Math.abs(chosen - nearHint) > Math.max(4, nearHint * 0.25)) {
+        const magChosen = this.goertzelMagnitude(sampleRate, chosenFreq, goertzelLen);
+        const magHint = this.goertzelMagnitude(sampleRate, sr / nearHint, goertzelLen);
+        if (magHint > 0.03 * magChosen) {
+          chosen = nearHint;
+        }
+      }
+    }
+
+    // Automatic sub-octave verification: check if chosen is actually the 2nd or 3rd harmonic
+    const currentChosenFreq = sr / chosen;
+    if (currentChosenFreq >= 105) {
+      const magChosen = this.goertzelMagnitude(sampleRate, currentChosenFreq, goertzelLen);
+      const sub2 = findPeakNearLag(chosen * 2, 0.78);
+      if (sub2 !== null) {
+        const fSub2 = sr / sub2;
+        const magSub2 = this.goertzelMagnitude(sampleRate, fSub2, goertzelLen);
+        const magOdd3 = this.goertzelMagnitude(sampleRate, fSub2 * 3, goertzelLen);
+        // True D3 (146.8Hz) has ~0 energy at 73.4Hz and 220.2Hz; true D2 (73.4Hz) has both
+        if (
+          magSub2 > 0.11 * magChosen ||
+          (magSub2 > 0.035 * magChosen && magOdd3 > 0.18 * magChosen)
+        ) {
+          chosen = sub2;
+        }
+      } else {
+        const sub3 = findPeakNearLag(chosen * 3, 0.78);
+        if (sub3 !== null) {
+          const fSub3 = sr / sub3;
+          const magSub3 = this.goertzelMagnitude(sampleRate, fSub3, goertzelLen);
+          const magH2 = this.goertzelMagnitude(sampleRate, fSub3 * 2, goertzelLen);
+          if (magSub3 > 0.09 * magChosen || (magSub3 > 0.03 * magChosen && magH2 > 0.18 * magChosen)) {
+            chosen = sub3;
+          }
         }
       }
     }
@@ -370,7 +477,7 @@ export class AudioPitchEngine {
     const hi = Math.min(n - 64, center + D);
     const len = hi - lo + 1;
     if (len >= 3) {
-      const fullWindow = Math.min(n - hi, 2400);
+      const fullWindow = Math.min(n - hi, 4800);
       let bestIdx = 0;
       let bestV = -2;
       const vals = new Float32Array(len);
@@ -408,19 +515,20 @@ export class AudioPitchEngine {
     return { freq: sampleRate / tauRef, clarity: Math.min(1, Math.max(b, globalMax)) };
   }
 
-  private holdOrClear(rms: number, sustainThreshold: number): DetectedPitch | null {
+  private holdOrClear(rms: number, sustainThreshold: number, now: number): DetectedPitch | null {
     this.framesSinceLastDetection++;
     this.smoothedTrendCentsPerSec *= 0.78;
+    const elapsedHoldMs = this.lastValidDetectionAt > 0 ? now - this.lastValidDetectionAt : this.maxHoldMs + 1;
     const canHold =
       this.isNoteActive &&
-      this.framesSinceLastDetection <= this.maxHoldFrames &&
+      elapsedHoldMs <= this.maxHoldMs &&
       this.smoothedFrequency > 0 &&
-      (rms >= sustainThreshold * 0.35 || this.framesSinceLastDetection <= 18);
+      (rms >= sustainThreshold * 0.3 || elapsedHoldMs <= 260);
 
     if (canHold) {
       return {
         frequency: this.smoothedFrequency,
-        clarity: Math.max(0.58, 1 - (this.framesSinceLastDetection / this.maxHoldFrames) * 0.42),
+        clarity: Math.max(0.58, 1 - (elapsedHoldMs / this.maxHoldMs) * 0.42),
         volumeRms: rms,
         isStable: true,
         isHolding: true,
@@ -442,12 +550,14 @@ export class AudioPitchEngine {
    * Sample the current audio frame with ambient noise gating, onset confirmation,
    * and smooth time-constant pitch tracking.
    */
-  public detectPitch(sensitivity = 0.7): DetectedPitch | null {
+  public detectPitch(sensitivity = 0.7, targetHintFreq?: number): DetectedPitch | null {
     if (!this.isRunning || !this.analyser || !this.audioContext) return null;
 
     (this.analyser as unknown as { getFloatTimeDomainData: (b: Float32Array) => void }).getFloatTimeDomainData(
       this.buffer
     );
+
+    const now = performance.now();
 
     // 1. RMS calculation
     let sumSquares = 0;
@@ -461,8 +571,8 @@ export class AudioPitchEngine {
     // 2. Controlled preamp gain (never amplifies silent room air into false detections)
     if (this.preampGain && rms > 0.0002) {
       let targetGain = this.currentGain;
-      if (this.isNoteActive && rms < 0.015) {
-        targetGain = Math.min(3.6, this.currentGain + 0.04);
+      if (this.isNoteActive && rms < 0.02) {
+        targetGain = Math.min(4.2, this.currentGain + 0.05);
       } else if (rms > 0.18) {
         targetGain = Math.max(1.2, this.currentGain - 0.15);
       } else if (!this.isNoteActive && this.currentGain > 2.2) {
@@ -479,7 +589,7 @@ export class AudioPitchEngine {
     const baseAttackRms = 0.003 + (1 - clampedSens) * 0.016;
     const noiseMultiplier = 2.4 + (1 - clampedSens) * 1.4;
     const attackThreshold = Math.max(baseAttackRms, this.noiseFloorRms * noiseMultiplier);
-    const sustainThreshold = attackThreshold * 0.45;
+    const sustainThreshold = attackThreshold * 0.35;
     const threshold = this.isNoteActive ? sustainThreshold : attackThreshold;
 
     if (rms < threshold) {
@@ -490,12 +600,12 @@ export class AudioPitchEngine {
         );
       }
       this.onsetCount = 0;
-      return this.holdOrClear(rms, sustainThreshold);
+      return this.holdOrClear(rms, sustainThreshold, now);
     }
 
-    // 4. Strict NSDF pitch estimation
-    const minClarity = this.isNoteActive ? 0.58 : 0.72;
-    const detection = this.estimatePitch(this.audioContext.sampleRate, minClarity);
+    // 4. Strict NSDF pitch estimation with Goertzel fundamental verification
+    const minClarity = this.isNoteActive ? 0.56 : 0.70;
+    const detection = this.estimatePitch(this.audioContext.sampleRate, minClarity, targetHintFreq);
 
     if (!detection) {
       if (!this.isNoteActive) {
@@ -505,7 +615,7 @@ export class AudioPitchEngine {
         );
       }
       this.onsetCount = 0;
-      return this.holdOrClear(rms, sustainThreshold);
+      return this.holdOrClear(rms, sustainThreshold, now);
     }
 
     const rawFreq = detection.freq;
@@ -513,12 +623,12 @@ export class AudioPitchEngine {
 
     if (rawFreq < 28 || rawFreq > 3800) {
       this.onsetCount = 0;
-      return this.holdOrClear(rms, sustainThreshold);
+      return this.holdOrClear(rms, sustainThreshold, now);
     }
 
-    // 5. Require 3 consecutive consistent frames (~50ms) before engaging a new note
+    // 5. Require 3 consecutive consistent frames (~45ms) before engaging a new note
     if (!this.isNoteActive) {
-      if (this.onsetFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.onsetFreq)) < 40) {
+      if (this.onsetFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.onsetFreq)) < 45) {
         this.onsetCount++;
         this.onsetFreq = this.onsetFreq * 0.5 + rawFreq * 0.5;
       } else {
@@ -534,9 +644,10 @@ export class AudioPitchEngine {
       this.resetMedianFilter(rawFreq);
       this.smoothedFrequency = rawFreq;
       this.smoothedTrendCentsPerSec = 0;
-      this.lastFreqTimestamp = performance.now();
+      this.lastFreqTimestamp = now;
       this.lastDetectedFreq = rawFreq;
       this.framesSinceLastDetection = 0;
+      this.lastValidDetectionAt = now;
 
       return {
         frequency: this.smoothedFrequency,
@@ -548,12 +659,12 @@ export class AudioPitchEngine {
       };
     }
 
-    // 6. Confirm large note/string changes over 3 frames before jumping
+    // 6. Allow rapid peg turns (up to 160 cents/frame) without freezing; confirm large jumps over 2 frames
     const prevFreq = this.smoothedFrequency > 0 ? this.smoothedFrequency : rawFreq;
     const rawCentsDiff = Math.abs(1200 * Math.log2(rawFreq / prevFreq));
 
-    if (rawCentsDiff > 85) {
-      if (this.switchFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.switchFreq)) < 40) {
+    if (rawCentsDiff > 160) {
+      if (this.switchFreq > 0 && Math.abs(1200 * Math.log2(rawFreq / this.switchFreq)) < 50) {
         this.switchCount++;
         this.switchFreq = this.switchFreq * 0.5 + rawFreq * 0.5;
       } else {
@@ -561,8 +672,8 @@ export class AudioPitchEngine {
         this.switchCount = 1;
       }
 
-      if (this.switchCount < 3) {
-        // Ignore single-frame harmonic blip; hold smooth state briefly
+      if (this.switchCount < 2) {
+        // Ignore single-frame harmonic glitch briefly
         return {
           frequency: prevFreq,
           clarity: Math.min(1, maxNsdf),
@@ -577,9 +688,10 @@ export class AudioPitchEngine {
       this.resetMedianFilter(rawFreq);
       this.smoothedFrequency = rawFreq;
       this.smoothedTrendCentsPerSec = 0;
-      this.lastFreqTimestamp = performance.now();
+      this.lastFreqTimestamp = now;
       this.lastDetectedFreq = rawFreq;
       this.framesSinceLastDetection = 0;
+      this.lastValidDetectionAt = now;
 
       return {
         frequency: this.smoothedFrequency,
@@ -596,13 +708,12 @@ export class AudioPitchEngine {
     // 7. 5-sample median outlier rejection
     const medianFreq = this.pushMedian(rawFreq);
 
-    // 8. Time-constant exponential smoothing (calm, accurate, zero twitch)
-    const now = performance.now();
+    // 8. Time-constant exponential smoothing (calm, accurate, responsive to peg turns)
     const dtSec = this.lastFreqTimestamp > 0 ? Math.min(0.1, Math.max(0.008, (now - this.lastFreqTimestamp) / 1000)) : 0.016;
     this.lastFreqTimestamp = now;
 
     const medianCentsDelta = Math.abs(1200 * Math.log2(medianFreq / prevFreq));
-    const tau = medianCentsDelta > 12 ? 0.075 : 0.16;
+    const tau = medianCentsDelta > 10 ? 0.065 : 0.14;
     const alpha = 1 - Math.exp(-dtSec / tau);
 
     this.smoothedFrequency = prevFreq + (medianFreq - prevFreq) * alpha;
@@ -614,6 +725,7 @@ export class AudioPitchEngine {
 
     this.lastDetectedFreq = this.smoothedFrequency;
     this.framesSinceLastDetection = 0;
+    this.lastValidDetectionAt = now;
 
     return {
       frequency: this.smoothedFrequency,
