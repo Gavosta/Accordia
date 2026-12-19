@@ -411,20 +411,20 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
           {/* 1. COMPTE GOOGLE & SYNCHRONISATION DRIVE + HORS-LIGNE (SANS FIREBASE) */}
           <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-sky-500/25 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <Cloud className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <h3 className="text-xs font-bold text-white uppercase font-mono tracking-wider truncate">
+                  <h3 className="text-xs font-bold text-white uppercase font-mono tracking-wider leading-tight">
                     Compte Google · Drive &amp; Hors-ligne
                   </h3>
-                  <p className="text-[11px] text-neutral-400 truncate">
-                    Tabs, paroles, enregistrements et réglages stockés localement &amp; sur votre Drive (sans Firebase)
+                  <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
+                    Tabs, paroles, enregistrements et réglages stockés localement &amp; sur votre Drive
                   </p>
                 </div>
               </div>
               <span
-                className={`text-[10px] px-2 py-0.5 rounded-full border font-mono shrink-0 flex items-center gap-1 ${
+                className={`text-[10px] px-2 py-0.5 rounded-full border font-mono shrink-0 flex items-center gap-1 whitespace-nowrap ${
                   isOnline
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : 'bg-amber-500/15 text-amber-300 border-amber-500/30'

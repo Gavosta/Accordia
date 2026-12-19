@@ -4,7 +4,6 @@ import { NeedleGauge } from './NeedleGauge';
 import { StrobeVisualizer } from './StrobeVisualizer';
 import { StringSelector } from './StringSelector';
 import { InteractiveInstrumentTuner } from './InteractiveInstrumentTuner';
-import { getTemperamentById, SOLFEGE_MAP } from '../utils/temperaments';
 import { TRANSPOSING_INSTRUMENTS } from '../utils/transpositionData';
 import {
   Mic,
@@ -13,10 +12,8 @@ import {
   ShieldAlert,
   Sparkles,
   SlidersHorizontal,
-  BookmarkPlus,
   ArrowLeftRight,
   Guitar,
-  Cloud,
   Wifi,
   WifiOff,
   RefreshCw
@@ -71,15 +68,12 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
   tunedStringIds,
   onPlayStringReference,
   onOpenInstrumentSheet,
-  onOpenTemperamentSheet,
   onOpenTranspositionSheet,
   onOpenChordLibrary,
   onOpenChordChart,
   onOpenScaleLibrary,
   onOpenStudio,
   onOpenSettings,
-  onSaveCurrentSession,
-  canSaveCurrentSession,
   hasMicPermissionError,
   onSimulateSound,
   selectedCapoFret,
@@ -88,12 +82,6 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
   offlineSync
 }) => {
   const [displayView, setDisplayView] = useState<'instrument' | 'gauge'>('instrument');
-
-  const currentTemp = getTemperamentById(settings.temperamentId);
-  const activeRootLabel =
-    settings.notation === 'solfege'
-      ? SOLFEGE_MAP[settings.temperamentRoot]
-      : settings.temperamentRoot;
 
   const activeTransInst =
     TRANSPOSING_INSTRUMENTS.find((i) => i.id === settings.transpositionInstrumentId) ||
@@ -118,54 +106,11 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5 truncate">
               <span className="truncate">ACCORDIA</span>
             </h1>
-            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-neutral-400 font-mono truncate">
-              <span>{settings.a4Frequency} Hz</span>
-              <span>·</span>
-              <span className="truncate">{currentTemp.shortName}</span>
-              {hasTransposition && (
-                <>
-                  <span>·</span>
-                  <span className="text-sky-400 shrink-0">
-                    {selectedCapoFret > 0 ? `Capo ${selectedCapoFret}` : activeTransInst.keyName}
-                  </span>
-                </>
-              )}
-            </div>
           </div>
         </div>
 
         {/* Header Right Actions (Compact on mobile, expanded on tablet/desktop) */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Google Account / Offline / Drive Sync indicator button */}
-          <button
-            onClick={onOpenSettings}
-            className={`relative min-h-[36px] px-2 rounded-xl flex items-center justify-center gap-1 border transition-colors ${
-              !isOnline
-                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                : googleUser
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white'
-            }`}
-            title={
-              !isOnline
-                ? 'Mode hors-ligne (données locales actives)'
-                : googleUser
-                ? `Connecté : ${googleUser.email || 'Google Drive'}`
-                : 'Connexion Google Drive & Hors-ligne'
-            }
-            aria-label="Compte Google"
-          >
-            {!isOnline ? <WifiOff className="w-3.5 h-3.5" /> : <Cloud className="w-3.5 h-3.5" />}
-            <span className="text-[10px] font-bold hidden sm:inline">
-              {!isOnline ? 'Hors-ligne' : googleUser ? 'Drive' : 'Compte'}
-            </span>
-            {pendingCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-neutral-950 text-[9px] font-black flex items-center justify-center">
-                {pendingCount > 9 ? '9+' : pendingCount}
-              </span>
-            )}
-          </button>
-
           <button
             onClick={onOpenSettings}
             className="relative min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800/80 transition-colors"
@@ -211,11 +156,11 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
         </button>
       )}
 
-      {/* Quick Selectors Pill Strip (Instrument & Temperament) */}
-      <div className="grid grid-cols-2 gap-2 mb-2.5">
+      {/* Quick Selector Pill (Instrument) */}
+      <div className="mb-2.5">
         <button
           onClick={onOpenInstrumentSheet}
-          className="min-h-[42px] px-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 hover:border-neutral-700 flex items-center justify-between text-left transition-colors"
+          className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 hover:border-neutral-700 flex items-center justify-between text-left transition-colors"
         >
           <div className="truncate">
             <span className="text-[10px] text-neutral-500 uppercase font-mono block leading-none">
@@ -227,23 +172,6 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
           </div>
           <span className="text-[10px] text-emerald-400 font-mono ml-2 shrink-0">
             Changer
-          </span>
-        </button>
-
-        <button
-          onClick={onOpenTemperamentSheet}
-          className="min-h-[42px] px-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 hover:border-neutral-700 flex items-center justify-between text-left transition-colors"
-        >
-          <div className="truncate">
-            <span className="text-[10px] text-amber-500/80 uppercase font-mono block leading-none">
-              Tempérament ({activeRootLabel})
-            </span>
-            <span className="text-xs font-bold text-neutral-200 truncate block mt-0.5">
-              {currentTemp.shortName}
-            </span>
-          </div>
-          <span className="text-[10px] text-amber-400 font-mono ml-2 shrink-0">
-            Régler
           </span>
         </button>
       </div>
@@ -300,7 +228,7 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
       )}
 
       {/* View Switcher: Vue Instrument & Cordes vs Vue Cadran */}
-      <div className="flex items-center justify-between mb-2 px-1">
+      <div className="flex items-center justify-center mb-2 px-1">
         <div className="flex items-center gap-1 bg-neutral-900/90 p-1 rounded-2xl border border-neutral-800">
           <button
             onClick={() => setDisplayView('instrument')}
@@ -327,29 +255,6 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
             <span>Vue Cadran</span>
           </button>
-        </div>
-
-        {/* Ambient Signal Meter & Direct Save into Journal */}
-        <div className="flex items-center gap-2">
-          {isListening ? (
-            <div className="flex items-center gap-2 px-2.5 py-1 bg-neutral-900/60 rounded-full border border-neutral-800 text-[11px] text-neutral-400 font-mono">
-              <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-emerald-400 animate-pulse' : 'bg-neutral-600'}`} />
-              <span>{isActive ? `${Math.round((pitchResult?.clarity ?? 0) * 100)}%` : 'Écoute'}</span>
-            </div>
-          ) : (
-            <div className="text-[11px] text-neutral-500 font-mono">Micro arrêté</div>
-          )}
-
-          {canSaveCurrentSession && (
-            <button
-              onClick={onSaveCurrentSession}
-              className="px-2.5 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-              title="Enregistrer cet accordage dans le journal de stabilité"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sauvegarder</span>
-            </button>
-          )}
         </div>
       </div>
 

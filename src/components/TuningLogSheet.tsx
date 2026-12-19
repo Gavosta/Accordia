@@ -60,9 +60,48 @@ export const TuningLogSheet: React.FC<TuningLogSheetProps> = ({
   const [selectedStringFilter, setSelectedStringFilter] = useState<string>('all');
   const [chartMetric, setChartMetric] = useState<'cents' | 'hz'>('cents');
 
-  if (!isOpen) return null;
+  const sessions = useMemo(() => {
+    void refreshKey;
+    return isOpen ? getTuningSessions() : [];
+  }, [isOpen, refreshKey]);
 
-  const sessions = getTuningSessions();
+  // Collect distinct string names across sessions
+  const distinctStrings = useMemo(() => {
+    const set = new Set<string>();
+    sessions.forEach(s => {
+      s.strings.forEach(str => set.add(str.stringName));
+    });
+    return Array.from(set);
+  }, [sessions]);
+
+  // Build Chronological Data for Recharts LineChart (oldest to newest)
+  const chartData = useMemo(() => {
+    return [...sessions].reverse().map((sess) => {
+      const d = new Date(sess.timestamp);
+      const dateLabel = d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+      const timeLabel = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+      const point: Record<string, string | number> = {
+        name: `${dateLabel} ${timeLabel}`,
+        date: dateLabel,
+        fullDate: `${dateLabel} ${timeLabel}`,
+        instrument: sess.instrumentName,
+        Moyenne: Number(sess.averageCentsDeviation.toFixed(1))
+      };
+
+      sess.strings.forEach(str => {
+        point[str.stringName] = chartMetric === 'cents' 
+          ? Number(str.centsDeviation.toFixed(1))
+          : Number(str.measuredFrequency.toFixed(1));
+        point[`${str.stringName}_hz`] = Number(str.measuredFrequency.toFixed(1));
+        point[`${str.stringName}_cents`] = Number(str.centsDeviation.toFixed(1));
+      });
+
+      return point;
+    });
+  }, [sessions, chartMetric]);
+
+  if (!isOpen) return null;
 
   const handleDelete = (id: string) => {
     deleteTuningSession(id);
@@ -113,42 +152,6 @@ export const TuningLogSheet: React.FC<TuningLogSheetProps> = ({
       trendClass = 'text-emerald-400 bg-emerald-950/40 border-emerald-500/30';
     }
   }
-
-  // Collect distinct string names across sessions
-  const distinctStrings = useMemo(() => {
-    const set = new Set<string>();
-    sessions.forEach(s => {
-      s.strings.forEach(str => set.add(str.stringName));
-    });
-    return Array.from(set);
-  }, [sessions]);
-
-  // Build Chronological Data for Recharts LineChart (oldest to newest)
-  const chartData = useMemo(() => {
-    return [...sessions].reverse().map((sess, idx) => {
-      const d = new Date(sess.timestamp);
-      const dateLabel = d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
-      const timeLabel = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-
-      const point: Record<string, string | number> = {
-        name: `${dateLabel} ${timeLabel}`,
-        date: dateLabel,
-        fullDate: `${dateLabel} ${timeLabel}`,
-        instrument: sess.instrumentName,
-        Moyenne: Number(sess.averageCentsDeviation.toFixed(1))
-      };
-
-      sess.strings.forEach(str => {
-        point[str.stringName] = chartMetric === 'cents' 
-          ? Number(str.centsDeviation.toFixed(1))
-          : Number(str.measuredFrequency.toFixed(1));
-        point[`${str.stringName}_hz`] = Number(str.measuredFrequency.toFixed(1));
-        point[`${str.stringName}_cents`] = Number(str.centsDeviation.toFixed(1));
-      });
-
-      return point;
-    });
-  }, [sessions, chartMetric]);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">

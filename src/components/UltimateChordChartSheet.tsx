@@ -16,14 +16,10 @@ import {
   Search, 
   Volume2, 
   Sparkles, 
-  ZoomIn, 
-  ZoomOut, 
   Music,
   LayoutGrid,
   ListMusic,
   Play,
-  Sun,
-  Moon,
   Info,
   GitFork
 } from 'lucide-react';
@@ -49,8 +45,8 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activePlayedChord, setActivePlayedChord] = useState<string | null>(null);
-  const [zoomLevel, setZoomLevel] = useState<'normal' | 'large'>('normal');
-  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(false);
+  const [zoomLevel] = useState<'normal' | 'large'>('normal');
+  const [isDarkTheme] = useState<boolean>(false);
   const [selectedHarmonizedKey, setSelectedHarmonizedKey] = useState<string>('C');
   const [isPlayingProgression, setIsPlayingProgression] = useState<boolean>(false);
 
@@ -127,19 +123,9 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
                 <LayoutGrid className="w-5 h-5" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-lg sm:text-xl font-black tracking-tight text-white uppercase font-sans">
-                    The Ultimate Guitar Chord Chart
-                  </h1>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400 text-neutral-950 font-bold font-mono">
-                    132 ACCORDS
-                  </span>
-                </div>
-                <p className="text-xs text-purple-200/80 font-medium">
-                  {activeChartTab === 'poster132' 
-                    ? 'Grille complète des 132 accords majeurs, mineurs, 7èmes, 9èmes, diminués & suspendus' 
-                    : 'Accords harmonisés par gamme et tonalité avec progressions musicales'}
-                </p>
+                <h1 className="text-lg sm:text-xl font-black tracking-tight text-white uppercase font-sans">
+                  The Ultimate Guitar Chord Chart
+                </h1>
               </div>
             </div>
 
@@ -210,24 +196,6 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
                 </button>
               )}
             </div>
-
-            {/* Zoom toggle */}
-            <button
-              onClick={() => setZoomLevel(prev => prev === 'normal' ? 'large' : 'normal')}
-              className="w-8 h-8 rounded-xl bg-purple-900/50 border border-purple-700/50 flex items-center justify-center text-purple-300 hover:text-white transition-colors"
-              title={zoomLevel === 'normal' ? 'Agrandir les diagrammes' : 'Taille normale'}
-            >
-              {zoomLevel === 'normal' ? <ZoomIn className="w-4 h-4" /> : <ZoomOut className="w-4 h-4" />}
-            </button>
-
-            {/* Dark/Light mode toggle */}
-            <button
-              onClick={() => setIsDarkTheme(prev => !prev)}
-              className="w-8 h-8 rounded-xl bg-purple-900/50 border border-purple-700/50 flex items-center justify-center text-purple-300 hover:text-white transition-colors"
-              title={isDarkTheme ? 'Thème Poster Blanc' : 'Thème Sombre'}
-            >
-              {isDarkTheme ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
-            </button>
 
             <button
               onClick={onClose}

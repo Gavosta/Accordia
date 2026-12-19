@@ -110,8 +110,12 @@ function formatFirebaseAuthError(err: unknown): string {
       return 'Connexion annulée : la fenêtre Google a été fermée avant la fin.';
     case 'auth/cancelled-popup-request':
       return 'Une autre tentative de connexion est déjà en cours.';
-    case 'auth/unauthorized-domain':
-      return 'Ce domaine n\'est pas encore autorisé pour la connexion Google. Vérifiez la configuration OAuth de l\'application.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return host
+        ? `Le domaine « ${host} » n'est pas encore autorisé pour la connexion Google. Vérifiez la configuration OAuth de l'application.`
+        : 'Ce domaine n\'est pas encore autorisé pour la connexion Google. Vérifiez la configuration OAuth de l\'application.';
+    }
     case 'auth/network-request-failed':
       return 'Erreur réseau lors de la connexion Google. Vérifiez votre connexion Internet.';
     case 'auth/operation-not-allowed':
