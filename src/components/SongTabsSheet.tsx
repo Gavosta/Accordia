@@ -4,7 +4,6 @@ import {
   SongLine, 
   parseSongText, 
   transposeSongText, 
-  PRELOADED_SONGS, 
   transposeChord 
 } from '../utils/songTabsParser';
 import { tunerDatabase } from '../utils/tunerDatabase';
@@ -131,7 +130,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       const savedId = localStorage.getItem('accordeur_virtuose_active_song_id');
       if (savedId && list.some(s => s.id === savedId)) return savedId;
     } catch {}
-    return list[0]?.id || PRELOADED_SONGS[0].id;
+    return list[0]?.id || '';
   });
 
   const [transposeOffset, setTransposeOffset] = useState<number>(0);
@@ -169,9 +168,8 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   const [inspectedChord, setInspectedChord] = useState<string | null>(null);
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   
-  // Search and filter in library drawer
+  // Search in library drawer
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'custom' | 'preloaded'>('all');
 
   // Status & Notification Toasts
   const [syncToast, setSyncToast] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
@@ -202,9 +200,12 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
 
   // Persist active song selection across reloads
   useEffect(() => {
-    if (!activeSongId) return;
     try {
-      localStorage.setItem('accordeur_virtuose_active_song_id', activeSongId);
+      if (activeSongId) {
+        localStorage.setItem('accordeur_virtuose_active_song_id', activeSongId);
+      } else {
+        localStorage.removeItem('accordeur_virtuose_active_song_id');
+      }
     } catch {}
   }, [activeSongId]);
 
@@ -214,7 +215,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       const updatedList = tunerDatabase.getSongs();
       setSongs([...updatedList]);
       setActiveSongId(prev =>
-        updatedList.some(s => s.id === prev) ? prev : (updatedList[0]?.id || PRELOADED_SONGS[0].id)
+        updatedList.some(s => s.id === prev) ? prev : (updatedList[0]?.id || '')
       );
     });
     return unsubscribe;
@@ -229,11 +230,12 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   };
 
   const activeSong = useMemo(() => {
-    return songs.find(s => s.id === activeSongId) || songs[0] || PRELOADED_SONGS[0];
+    return songs.find(s => s.id === activeSongId) || songs[0] || null;
   }, [songs, activeSongId]);
 
   // Transposed song text & parsed lines (chords + optional tab fret transposition)
   const transposedText = useMemo(() => {
+    if (!activeSong) return '';
     return transposeSongText(activeSong.rawText, transposeOffset, { transposeTabFrets });
   }, [activeSong, transposeOffset, transposeTabFrets]);
 
@@ -248,6 +250,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
 
   // Determine base tonality & shifted tonality based on transposeOffset
   const baseSongKeyId = useMemo(() => {
+    if (!activeSong) return 'C';
     const rawOriginalChords = extractChordsFromText(activeSong.rawText);
     const inferred = activeSong.key || guessSongKey(rawOriginalChords) || 'C';
     return normalizeTonalityId(inferred);
@@ -507,9 +510,19 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       // Update local state immediately from persisted cache
       const remaining = [...tunerDatabase.getSongs()];
       setSongs(remaining);
-      if (activeSongId === id && remaining.length > 0) {
-        setActiveSongId(remaining[0].id);
+      if (recentlyImportedSong?.id === id) {
+        setRecentlyImportedSong(null);
+      }
+      if (activeSongId === id) {
+        setActiveSongId(remaining[0]?.id || '');
         setTransposeOffset(0);
+        setSelectedVoicingChord(null);
+        if (remaining.length === 0) {
+          setIsAutoScrolling(false);
+          try {
+            localStorage.removeItem('accordeur_virtuose_active_song_id');
+          } catch {}
+        }
       }
 
       triggerToast(`« ${title} » a été supprimé définitivement.`, 'info');
@@ -517,14 +530,6 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       setDeleteConfirmSongId(null);
       triggerToast('Impossible de supprimer ce morceau.', 'info');
     }
-  };
-
-  // Restore preloaded sample songs
-  const handleRestoreDefaults = async () => {
-    await tunerDatabase.resetSongsToDefaults();
-    setActiveSongId(PRELOADED_SONGS[0].id);
-    setTransposeOffset(0);
-    triggerToast('Morceaux d\'exemple restaurés dans la base de données.', 'info');
   };
 
   // Export current song as text file (.txt)
@@ -562,20 +567,15 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   const filteredSongs = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return songs.filter(song => {
-      const matchQuery = 
+      return (
         !q ||
         song.title.toLowerCase().includes(q) ||
         song.artist.toLowerCase().includes(q) ||
         (song.versionType && song.versionType.toLowerCase().includes(q)) ||
-        (song.tags && song.tags.some(t => t.toLowerCase().includes(q)));
-
-      if (!matchQuery) return false;
-
-      if (libraryFilter === 'custom') return song.isCustom;
-      if (libraryFilter === 'preloaded') return !song.isCustom;
-      return true;
+        (song.tags && song.tags.some(t => t.toLowerCase().includes(q)))
+      );
     });
-  }, [songs, searchQuery, libraryFilter]);
+  }, [songs, searchQuery]);
 
   // Group songs by canonical title & artist for neat tabs & version management
   const songGroups = useMemo(() => {
@@ -604,10 +604,10 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
             <BookOpen className="w-4 h-4 text-sky-400 shrink-0" />
             <div className="text-left truncate">
               <span className="text-xs font-bold text-white block leading-tight truncate">
-                {activeSong.title}
+                {activeSong ? activeSong.title : 'Aucune tab'}
               </span>
               <span className="text-[10px] text-neutral-400 block leading-tight truncate">
-                {activeSong.artist}
+                {activeSong ? activeSong.artist : 'Bibliothèque vide'}
               </span>
             </div>
             <span className="text-xs text-neutral-500 ml-1 shrink-0">▼</span>
@@ -647,24 +647,28 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
           </button>
 
           {/* Edit current song */}
-          <button
-            onClick={handleOpenEditModal}
-            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 text-xs font-medium flex items-center gap-1 transition-all shrink-0"
-            title="Modifier le morceau actuel"
-          >
-            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden md:inline">Modifier</span>
-          </button>
+          {activeSong && (
+            <button
+              onClick={handleOpenEditModal}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 text-xs font-medium flex items-center gap-1 transition-all shrink-0"
+              title="Modifier le morceau actuel"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden md:inline">Modifier</span>
+            </button>
+          )}
 
           {/* Duplicate */}
-          <button
-            onClick={handleDuplicateSong}
-            className="hidden sm:flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 text-xs font-medium transition-all shrink-0"
-            title="Dupliquer ce morceau"
-          >
-            <Copy className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden lg:inline">Dupliquer</span>
-          </button>
+          {activeSong && (
+            <button
+              onClick={handleDuplicateSong}
+              className="hidden sm:flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-800 text-xs font-medium transition-all shrink-0"
+              title="Dupliquer ce morceau"
+            >
+              <Copy className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden lg:inline">Dupliquer</span>
+            </button>
+          )}
 
           {/* Global Search Bar */}
           <div className="relative order-last sm:order-none w-full sm:w-auto sm:min-w-[180px] md:min-w-[220px] sm:max-w-[280px]">
@@ -718,16 +722,18 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
           </div>
 
           {/* Export text */}
-          <button
-            onClick={handleExportCurrentSong}
-            className="p-2 rounded-xl text-neutral-400 hover:text-white hover:bg-neutral-850 border border-transparent hover:border-neutral-800 transition-colors"
-            title="Télécharger cette tab (.txt)"
-          >
-            <Download className="w-4 h-4" />
-          </button>
+          {activeSong && (
+            <button
+              onClick={handleExportCurrentSong}
+              className="p-2 rounded-xl text-neutral-400 hover:text-white hover:bg-neutral-850 border border-transparent hover:border-neutral-800 transition-colors"
+              title="Télécharger cette tab (.txt)"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
 
-          {/* Delete current song (if multiple exist) */}
-          {songs.length > 1 && (
+          {/* Delete current song */}
+          {activeSong && (
             <button
               onClick={() => setDeleteConfirmSongId(activeSong.id)}
               className="p-2 rounded-xl text-rose-400/80 hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition-colors"
@@ -766,6 +772,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       )}
 
       {/* 2. TOOLBAR: TRANSPOSITION, KEY SELECTOR, AUTO-SCROLL, FONT */}
+      {activeSong && (
       <div className="bg-[#141416] border-b border-neutral-800/80 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         {/* Transpose & Tonality Controls */}
         <div className="flex flex-wrap items-center gap-1.5 bg-neutral-900 px-2 py-1 rounded-xl border border-neutral-800">
@@ -912,6 +919,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* 3. SONG LIST DRAWER (if open) */}
       {isSongListOpen && (
@@ -954,15 +962,6 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
               </button>
 
               <button
-                onClick={handleRestoreDefaults}
-                className="text-[11px] text-neutral-400 hover:text-white px-2 py-1 rounded-lg bg-neutral-850 border border-neutral-800 transition-colors flex items-center gap-1"
-                title="Restaurer les chansons préchargées de démo"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Exemples par défaut</span>
-              </button>
-
-              <button
                 onClick={() => setIsSongListOpen(false)}
                 className="text-xs font-medium text-neutral-400 hover:text-white px-2 py-1"
               >
@@ -971,7 +970,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
             </div>
           </div>
 
-          {/* Search bar & filter pills */}
+          {/* Search bar */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -983,25 +982,16 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-sky-400"
               />
             </div>
-
-            <div className="flex items-center gap-1">
-              {(['all', 'custom', 'preloaded'] as const).map(f => (
-                <button
-                  key={f}
-                  onClick={() => setLibraryFilter(f)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all ${
-                    libraryFilter === f
-                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                      : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:text-neutral-200'
-                  }`}
-                >
-                  {f === 'all' ? 'Tous' : f === 'custom' ? 'Mes Ajouts' : 'Préchargés'}
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Song items grid (Grouped by song) */}
+          {songGroups.length === 0 ? (
+            <div className="py-6 text-center text-xs text-neutral-500">
+              {songs.length === 0
+                ? 'Aucun morceau enregistré. Ajoutez une tab, importez un PDF ou connectez Google Drive.'
+                : 'Aucun morceau ne correspond à votre recherche.'}
+            </div>
+          ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
             {songGroups.map(group => {
               const isMultiVersion = group.versions.length > 1;
@@ -1062,18 +1052,16 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                       {isSelected && <Check className="w-4 h-4 text-sky-400 shrink-0" />}
-                      {songs.length > 1 && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteConfirmSongId(song.id);
-                          }}
-                          className="p-1 rounded text-neutral-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                          title="Supprimer de la base de données"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteConfirmSongId(song.id);
+                        }}
+                        className="p-1 rounded text-neutral-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        title="Supprimer de la base de données"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -1210,6 +1198,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1264,6 +1253,47 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
             </div>
           )}
 
+          {/* Empty State when no songs exist */}
+          {!activeSong ? (
+            <div className="my-12 py-12 px-6 rounded-3xl bg-[#18181b] border border-neutral-800 text-center space-y-5 font-sans">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center">
+                <BookOpen className="w-7 h-7 text-sky-400" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-xl font-black text-white">Aucune tablature ni paroles</h2>
+                <p className="text-sm text-neutral-400 max-w-md mx-auto">
+                  Votre bibliothèque est vide. Ajoutez une chanson manuellement, importez un PDF ou récupérez vos fichiers depuis Google Drive.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  onClick={handleOpenCreateModal}
+                  className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-neutral-950 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Ajouter Tab</span>
+                </button>
+                <button
+                  onClick={() => setIsPdfModalOpen(true)}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Importer PDF</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setDriveModalMode('import');
+                    setIsDriveModalOpen(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span>Google Drive</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Sub-tabs bar for Song Versions & Parts (Accords, Solo, Intro, etc.) */}
           {currentSongGroup && (
             <div className="mb-4 p-2 sm:p-2.5 rounded-2xl bg-[#18181b] border border-neutral-800 shadow-md">
@@ -1763,6 +1793,8 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                 </div>
               );
             })
+          )}
+          </>
           )}
         </div>
       </div>

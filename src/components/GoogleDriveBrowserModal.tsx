@@ -47,7 +47,7 @@ interface GoogleDriveBrowserModalProps {
   onSongsImported?: (songs: SongData[]) => void;
 }
 
-type FilterId = 'all' | 'accordia' | 'tabs' | 'docs' | 'pdf' | 'json';
+type FilterId = 'all' | 'accordia' | 'tabs' | 'pdf' | 'json';
 
 type PendingExportConfirm =
   | { type: 'song'; title: string; message: string }
@@ -251,10 +251,9 @@ export const GoogleDriveBrowserModal: React.FC<GoogleDriveBrowserModalProps> = (
   };
 
   const filterChips: Array<{ id: FilterId; label: string }> = [
-    { id: 'all', label: 'Tous' },
+    { id: 'all', label: 'Tous (Accordia)' },
     { id: 'accordia', label: 'Dossier Accordia' },
     { id: 'tabs', label: 'Tabs / Texte' },
-    { id: 'docs', label: 'Google Docs' },
     { id: 'pdf', label: 'PDF' },
     { id: 'json', label: 'JSON' }
   ];
@@ -275,7 +274,7 @@ export const GoogleDriveBrowserModal: React.FC<GoogleDriveBrowserModalProps> = (
                 Google Drive · Tabs &amp; Paroles
               </h2>
               <p className="text-[11px] text-neutral-400 truncate">
-                Transférer de local vers Drive et importer vos fichiers (.txt, .cho, Docs, PDF, JSON)
+                Sauvegarde et accès limités au dossier « Accordia » et à vos fichiers créés par l&apos;app
               </p>
             </div>
           </div>
@@ -339,7 +338,7 @@ export const GoogleDriveBrowserModal: React.FC<GoogleDriveBrowserModalProps> = (
                     : 'Connectez votre compte Google'}
                 </h3>
                 <p className="text-xs text-neutral-400 leading-relaxed">
-                  La connexion permet de sauvegarder vos tablatures, paroles, accordages et réglages dans votre Google Drive, et d&apos;importer vos fichiers existants (.txt, ChordPro, Google Docs, PDF, JSON).
+                  La connexion permet de sauvegarder vos tablatures, paroles, accordages et réglages dans votre espace privé Google Drive et votre dossier « Accordia », sans accéder au reste de vos fichiers Drive.
                 </p>
               </div>
               <div className="max-w-xs mx-auto">
@@ -443,7 +442,7 @@ export const GoogleDriveBrowserModal: React.FC<GoogleDriveBrowserModalProps> = (
                   <p className="text-[11px] text-neutral-500">
                     {filter === 'accordia'
                       ? 'Le dossier « Accordia » est vide ou pas encore créé. Utilisez l\'onglet « Envoyer » pour y transférer vos tablatures.'
-                      : 'Essayez un autre filtre ou ajoutez des fichiers .txt, .cho, Google Docs, PDF ou .json dans votre Google Drive.'}
+                      : 'Seuls les fichiers créés par Accordia sont visibles ici. Pour importer un fichier externe (.txt, .pdf), utilisez « Ajouter Tab » ou « Importer PDF ».'}
                   </p>
                 </div>
               ) : (

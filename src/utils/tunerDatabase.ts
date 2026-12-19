@@ -11,7 +11,7 @@
  */
 
 import { TuningSessionRecord, InstrumentPreset, TunerSettings } from '../types/tuner';
-import { SongData, PRELOADED_SONGS } from './songTabsParser';
+import { SongData } from './songTabsParser';
 import { sessionRecorderDB, MusicSessionRecord } from './sessionRecorderStorage';
 import { offlineSyncManager } from './offlineSyncManager';
 
@@ -51,6 +51,20 @@ export interface DatabaseStats {
 }
 
 const META_KEY_DELETED_SONGS = 'deletedSongIds';
+
+// Previously bundled demo song IDs to purge automatically from existing local/cloud caches (unless user-customized)
+const LEGACY_DEMO_SONG_IDS = new Set([
+  'knockin_on_heavens_door',
+  'knockin_on_heavens_door_solo',
+  'knockin_on_heavens_door_intro',
+  'stand_by_me',
+  'hallelujah',
+  'hallelujah_intro'
+]);
+
+function isLegacyDemoSong(s: SongData | null | undefined): boolean {
+  return Boolean(s && s.id && LEGACY_DEMO_SONG_IDS.has(s.id) && !s.isCustom);
+}
 
 function sortSongsNewestFirst(list: SongData[]): SongData[] {
   return [...list].sort((a, b) => {
@@ -172,24 +186,16 @@ class TunerDatabase {
       if (rawSongs) {
         const parsed = JSON.parse(rawSongs);
         if (Array.isArray(parsed)) {
-          this.songsCache = parsed.filter((s: SongData) => s && s.id && !this.deletedSongIds.has(s.id));
+          this.songsCache = parsed.filter(
+            (s: SongData) => s && s.id && !this.deletedSongIds.has(s.id) && !isLegacyDemoSong(s)
+          );
         }
       }
     } catch {
       // Fallback
     }
 
-    // Default seed for songs only if cache is empty and user hasn't deleted everything
-    if (this.songsCache.length === 0) {
-      this.songsCache = PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id));
-    } else {
-      // Add newly introduced preloaded tracks only if not explicitly deleted by the user
-      PRELOADED_SONGS.forEach(ps => {
-        if (!this.deletedSongIds.has(ps.id) && !this.songsCache.some(s => s.id === ps.id)) {
-          this.songsCache.push(ps);
-        }
-      });
-    }
+    LEGACY_DEMO_SONG_IDS.forEach(id => this.deletedSongIds.add(id));
     this.songsCache = sortSongsNewestFirst(this.songsCache);
   }
 
@@ -287,32 +293,31 @@ class TunerDatabase {
       this.preInitSavedSongs.forEach((_, id) => this.deletedSongIds.delete(id));
 
       if (this.preInitResetDefaults) {
-        this.songsCache = [...PRELOADED_SONGS];
-        this.deletedSongIds.clear();
+        this.songsCache = [];
         const tx = this.db.transaction(STORE_SONGS, 'readwrite');
-        const store = tx.objectStore(STORE_SONGS);
-        store.clear();
-        this.songsCache.forEach(s => store.put(s));
+        tx.objectStore(STORE_SONGS).clear();
         await this.waitForTx(tx);
         await this.saveDeletedSongIdsToMeta(this.db);
       } else if (songs.length === 0) {
-        const toSave = this.songsCache.length > 0
-          ? this.songsCache.filter(s => !this.deletedSongIds.has(s.id))
-          : PRELOADED_SONGS.filter(ps => !this.deletedSongIds.has(ps.id));
+        const toSave = this.songsCache.filter(
+          s => s && s.id && !this.deletedSongIds.has(s.id) && !isLegacyDemoSong(s)
+        );
         this.songsCache = sortSongsNewestFirst(toSave);
-        await this.batchInsert(STORE_SONGS, this.songsCache);
+        if (this.songsCache.length > 0) {
+          await this.batchInsert(STORE_SONGS, this.songsCache);
+        }
         await this.saveDeletedSongIdsToMeta(this.db);
       } else {
         const songMap = new Map<string, SongData>();
-        // 1. Existing songs from IndexedDB (excluding deleted IDs)
+        // 1. Existing songs from IndexedDB (excluding deleted IDs and legacy demo songs)
         for (const s of songs) {
-          if (s && s.id && !this.deletedSongIds.has(s.id)) {
+          if (s && s.id && !this.deletedSongIds.has(s.id) && !isLegacyDemoSong(s)) {
             songMap.set(s.id, s);
           }
         }
         // 2. Preserve any custom/edited songs present in localStorage fallback that are newer or missing in IndexedDB
         for (const s of this.songsCache) {
-          if (!s || !s.id || this.deletedSongIds.has(s.id)) continue;
+          if (!s || !s.id || this.deletedSongIds.has(s.id) || isLegacyDemoSong(s)) continue;
           const existing = songMap.get(s.id);
           if (!existing || (s.updatedAt || 0) > (existing.updatedAt || 0)) {
             songMap.set(s.id, s);
@@ -326,18 +331,7 @@ class TunerDatabase {
         for (const id of this.preInitDeletedSongIds.values()) {
           songMap.delete(id);
         }
-        // 4. Add preloaded tracks that have never been deleted by the user
-        const missing: SongData[] = [];
-        PRELOADED_SONGS.forEach(ps => {
-          if (!this.deletedSongIds.has(ps.id) && !songMap.has(ps.id)) {
-            songMap.set(ps.id, ps);
-            missing.push(ps);
-          }
-        });
-        if (missing.length > 0) {
-          await this.batchInsert(STORE_SONGS, missing);
-        }
-        // 5. Commit any pre-init saves/deletes to IndexedDB
+        // 4. Commit any pre-init saves/deletes to IndexedDB
         if (this.preInitSavedSongs.size > 0 || this.preInitDeletedSongIds.size > 0) {
           const tx = this.db.transaction(STORE_SONGS, 'readwrite');
           const store = tx.objectStore(STORE_SONGS);
@@ -350,9 +344,9 @@ class TunerDatabase {
           await this.saveDeletedSongIdsToMeta(this.db);
         }
 
-        // Remove any deleted songs lingering in IndexedDB
+        // Remove any deleted or legacy demo songs lingering in IndexedDB
         const lingeringDeletedIds = songs
-          .filter(s => s && s.id && this.deletedSongIds.has(s.id))
+          .filter(s => s && s.id && (this.deletedSongIds.has(s.id) || isLegacyDemoSong(s)))
           .map(s => s.id);
         if (lingeringDeletedIds.length > 0) {
           const tx = this.db.transaction(STORE_SONGS, 'readwrite');
@@ -627,7 +621,7 @@ class TunerDatabase {
   }
 
   /**
-   * Reset song library to default preloaded tracks
+   * Clear song library (no preloaded demo tracks)
    */
   public async resetSongsToDefaults(): Promise<SongData[]> {
     this.deletedSongIds.clear();
@@ -636,7 +630,7 @@ class TunerDatabase {
       this.preInitDeletedSongIds.clear();
       this.preInitSavedSongs.clear();
     }
-    this.songsCache = sortSongsNewestFirst([...PRELOADED_SONGS]);
+    this.songsCache = [];
     this.persistCacheToLocalStorage();
     this.notifyListeners();
 
@@ -646,7 +640,6 @@ class TunerDatabase {
         const tx = db.transaction(STORE_SONGS, 'readwrite');
         const store = tx.objectStore(STORE_SONGS);
         store.clear();
-        PRELOADED_SONGS.forEach(s => store.put(s));
         await this.waitForTx(tx);
       } catch (e) {
         console.warn('Failed async IndexedDB reset for songs:', e);
@@ -834,10 +827,11 @@ class TunerDatabase {
       };
     }
 
-    // 1. Merge deleted IDs
+    // 1. Merge deleted IDs (keeping legacy demo IDs excluded)
     const mergedDeletedSongs = new Set<string>([
       ...Array.from(this.deletedSongIds),
-      ...(remotePayload.deletedSongIds || [])
+      ...(remotePayload.deletedSongIds || []),
+      ...Array.from(LEGACY_DEMO_SONG_IDS)
     ]);
 
     const localRecDeleted = sessionRecorderDB.getDeletedRecordingIds();
@@ -849,10 +843,10 @@ class TunerDatabase {
     // 2. Merge Songs (Tabs & Lyrics) keeping newer updatedAt
     const songsMap = new Map<string, SongData>();
     for (const s of remotePayload.songs || []) {
-      if (!mergedDeletedSongs.has(s.id)) songsMap.set(s.id, s);
+      if (!mergedDeletedSongs.has(s.id) && !isLegacyDemoSong(s)) songsMap.set(s.id, s);
     }
     for (const s of this.songsCache) {
-      if (mergedDeletedSongs.has(s.id)) continue;
+      if (mergedDeletedSongs.has(s.id) || isLegacyDemoSong(s)) continue;
       const existing = songsMap.get(s.id);
       if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
         songsMap.set(s.id, s);

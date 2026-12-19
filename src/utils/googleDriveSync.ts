@@ -16,12 +16,10 @@ import { extractTabsFromPdf } from './pdfTabExtractor';
 
 export const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-export const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
 export const GOOGLE_DRIVE_SCOPES = [
   DRIVE_APPDATA_SCOPE,
-  DRIVE_FILE_SCOPE,
-  DRIVE_READONLY_SCOPE
+  DRIVE_FILE_SCOPE
 ];
 
 const BACKUP_FILE_NAME = 'accordeur-virtuose-user-data.json';
