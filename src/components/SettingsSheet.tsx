@@ -22,7 +22,8 @@ import {
   GithubReleaseUpdateInfo,
   getCurrentInstalledVersionInfo,
   checkGithubReleaseUpdate,
-  applyGithubOtaUpdate
+  applyGithubOtaUpdate,
+  forceReloadWebApp
 } from '../utils/githubUpdater';
 import { 
   Settings, 
@@ -40,7 +41,10 @@ import {
   Trash2,
   AlertTriangle,
   Wifi,
-  WifiOff
+  WifiOff,
+  Smartphone,
+  Monitor,
+  ExternalLink
 } from 'lucide-react';
 
 interface SettingsSheetProps {
@@ -92,10 +96,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   // OTA Updater state
   const [installedVersion, setInstalledVersion] = useState<string>('1.0.0');
+  const [platformFlags, setPlatformFlags] = useState<{ isNativeAndroid: boolean; isWindowsDesktop: boolean }>({
+    isNativeAndroid: false,
+    isWindowsDesktop: false
+  });
   const [updateBusy, setUpdateBusy] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<GithubReleaseUpdateInfo | null>(initialAvailableUpdate);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [showReleaseDownloads, setShowReleaseDownloads] = useState<boolean>(false);
 
   useEffect(() => {
     if (initialAvailableUpdate) {
@@ -108,6 +117,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     setDbStats(tunerDatabase.getStats());
     getCurrentInstalledVersionInfo().then((info) => {
       setInstalledVersion(info.version);
+      setPlatformFlags({
+        isNativeAndroid: info.isNativeAndroid,
+        isWindowsDesktop: info.isWindowsDesktop
+      });
     });
 
     if (googleUser && (hasDriveToken || getCachedDriveToken())) {
@@ -319,15 +332,19 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     setUpdateError(null);
     setUpdateMessage(null);
     try {
-      const info = updateInfo?.hasUpdate ? updateInfo : await checkGithubReleaseUpdate();
+      const info = await checkGithubReleaseUpdate();
       setUpdateInfo(info);
 
       if (info.hasUpdate) {
-        const msg = await applyGithubOtaUpdate(info);
-        setUpdateMessage(msg);
+        const result = await applyGithubOtaUpdate(info);
+        setUpdateMessage(result.message);
+        if (result.status === 'web-downloads' || result.status === 'desktop-download') {
+          setShowReleaseDownloads(true);
+        }
         const refreshed = await getCurrentInstalledVersionInfo();
         setInstalledVersion(refreshed.version);
       } else {
+        setShowReleaseDownloads(false);
         setUpdateMessage(`Votre application (v${info.currentVersion}) est déjà à jour.`);
       }
     } catch (err: any) {
@@ -335,6 +352,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     } finally {
       setUpdateBusy(false);
     }
+  };
+
+  const handleForceWebReload = async () => {
+    setUpdateBusy(true);
+    setUpdateError(null);
+    setUpdateMessage('Vidage du cache et rechargement de la page...');
+    await forceReloadWebApp();
   };
 
   const handleOptimizeDb = async () => {
@@ -639,23 +663,98 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               )}
               <span>
                 {updateBusy
-                  ? 'Mise à jour en cours...'
+                  ? platformFlags.isNativeAndroid
+                    ? 'Téléchargement & installation...'
+                    : 'Vérification en cours...'
                   : updateInfo?.hasUpdate
-                  ? `Mettre à jour vers v${updateInfo.latestVersion}`
-                  : 'Mettre à jour'}
+                  ? platformFlags.isNativeAndroid
+                    ? `Installer la mise à jour v${updateInfo.latestVersion}`
+                    : platformFlags.isWindowsDesktop
+                    ? `Télécharger Accordia v${updateInfo.latestVersion}`
+                    : `Voir la mise à jour v${updateInfo.latestVersion}`
+                  : 'Vérifier les mises à jour'}
               </span>
             </button>
 
             {updateMessage && (
-              <div className="p-2 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2">
-                <Check className="w-3.5 h-3.5 shrink-0" />
+              <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs flex items-start gap-2 leading-snug">
+                <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>{updateMessage}</span>
               </div>
             )}
 
             {updateError && (
-              <div className="p-2 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-300 text-xs">
+              <div className="p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-300 text-xs leading-snug">
                 {updateError}
+              </div>
+            )}
+
+            {updateInfo?.hasUpdate && (showReleaseDownloads || !platformFlags.isNativeAndroid) && (
+              <div className="p-2.5 rounded-xl bg-neutral-900/90 border border-neutral-800 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-neutral-300">
+                  <span>Dernière version : v{updateInfo.latestVersion}</span>
+                  {updateInfo.publishedAt && (
+                    <span className="text-neutral-500">
+                      {new Date(updateInfo.publishedAt).toLocaleDateString('fr-FR')}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {updateInfo.apkUrl && (
+                    <a
+                      href={updateInfo.apkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                      <span>APK Android</span>
+                    </a>
+                  )}
+                  {updateInfo.exeUrl && (
+                    <a
+                      href={updateInfo.exeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <Monitor className="w-3.5 h-3.5 shrink-0" />
+                      <span>Windows Setup</span>
+                    </a>
+                  )}
+                  {updateInfo.portableExeUrl && (
+                    <a
+                      href={updateInfo.portableExeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Windows Portable</span>
+                    </a>
+                  )}
+                  {updateInfo.releaseHtmlUrl && (
+                    <a
+                      href={updateInfo.releaseHtmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>Notes de version</span>
+                    </a>
+                  )}
+                </div>
+                {!platformFlags.isNativeAndroid && !platformFlags.isWindowsDesktop && (
+                  <button
+                    onClick={handleForceWebReload}
+                    disabled={updateBusy}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-300 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all"
+                  >
+                    <RefreshCw className="w-3 h-3 shrink-0" />
+                    <span>Vider le cache et recharger la page web</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

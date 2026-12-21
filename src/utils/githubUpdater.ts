@@ -40,10 +40,19 @@ export interface GithubReleaseUpdateInfo {
   bundleUrl: string | null;
   apkUrl: string | null;
   exeUrl: string | null;
+  portableExeUrl: string | null;
   repo: string;
 }
 
-const DEFAULT_GITHUB_REPO = 'Gavosta/Accordeur-Virtuose';
+export type UpdateApplyStatus = 'ota-applied' | 'desktop-download' | 'web-downloads' | 'web-reloaded';
+
+export interface UpdateApplyResult {
+  status: UpdateApplyStatus;
+  message: string;
+}
+
+const DEFAULT_GITHUB_REPO = 'Gavosta/Accordia';
+const LEGACY_GITHUB_REPOS = new Set(['gavosta/accordeur-virtuose']);
 const DEFAULT_APP_VERSION = '1.0.0';
 
 function sanitizeRepo(raw: string | undefined | null): string | null {
@@ -61,6 +70,9 @@ function sanitizeRepo(raw: string | undefined | null): string | null {
     !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)
   ) {
     return null;
+  }
+  if (LEGACY_GITHUB_REPOS.has(trimmed.toLowerCase())) {
+    return DEFAULT_GITHUB_REPO;
   }
   return trimmed;
 }
@@ -100,7 +112,7 @@ export async function getCurrentInstalledVersionInfo(): Promise<{
   const isNative = Capacitor.isNativePlatform();
   const isWindowsDesktop = Boolean(getDesktopBridge());
 
-  if (isNative) {
+  if (isNative && Capacitor.isPluginAvailable('GithubOta')) {
     try {
       const info = await GithubOta.getInstalledBundleInfo();
       return {
@@ -169,7 +181,10 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
   }
 
   if (!response.ok) {
-    throw new Error('Impossible de contacter le serveur de mise à jour pour le moment.');
+    if (response.status === 403) {
+      throw new Error('Limite de requêtes atteinte temporairement. Réessayez dans quelques minutes.');
+    }
+    throw new Error(`Impossible de contacter le serveur de mise à jour (HTTP ${response.status}).`);
   }
 
   const release = await response.json();
@@ -179,7 +194,8 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
   const apkAsset = assets.find(a => a.name.endsWith('.apk'));
   const exeAsset =
     assets.find(a => /setup.*\.exe$/i.test(a.name)) ||
-    assets.find(a => a.name.toLowerCase().endsWith('.exe'));
+    assets.find(a => a.name.toLowerCase().endsWith('.exe') && !/portable/i.test(a.name));
+  const portableExeAsset = assets.find(a => /portable.*\.exe$/i.test(a.name));
   const manifestAsset = assets.find(a => a.name === 'update-manifest.json');
 
   const nameVersionMatch = typeof release.name === 'string' ? release.name.match(/v?(\d+\.\d+\.\d+)/i) : null;
@@ -219,15 +235,40 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
     bundleUrl: bundleAsset?.browser_download_url || null,
     apkUrl: apkAsset?.browser_download_url || null,
     exeUrl: exeAsset?.browser_download_url || null,
+    portableExeUrl: portableExeAsset?.browser_download_url || null,
     repo: ''
   };
 }
 
 /**
- * Apply Over-The-Air update inside the installed Android app, or launch Windows installer download
+ * Clear browser Cache Storage and unregister service workers before reloading web app
  */
-export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promise<string> {
+export async function forceReloadWebApp(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+      await Promise.all(regs.map(r => r.unregister().catch(() => false)));
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys().catch(() => []);
+      await Promise.all(keys.map(k => caches.delete(k).catch(() => false)));
+    }
+    window.location.reload();
+  }
+}
+
+/**
+ * Apply Over-The-Air update inside the installed Android app, launch Windows installer download,
+ * or reveal direct downloads in browser/web mode without causing a reload loop.
+ */
+export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promise<UpdateApplyResult> {
   if (Capacitor.isNativePlatform()) {
+    if (!Capacitor.isPluginAvailable('GithubOta')) {
+      return {
+        status: 'web-downloads',
+        message: `La mise à jour en direct n'est pas disponible sur cette installation. Téléchargez Accordia.apk v${info.latestVersion} ci-dessous.`
+      };
+    }
     if (!info.bundleUrl) {
       throw new Error('Aucun paquet de mise à jour disponible dans cette version.');
     }
@@ -235,26 +276,36 @@ export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promi
       url: info.bundleUrl,
       version: info.latestVersion
     });
-    return `Mise à jour ${result.version} appliquée en direct !`;
+    return {
+      status: 'ota-applied',
+      message: `Mise à jour v${result.version} installée ! Redémarrage de l'interface...`
+    };
   }
 
   const desktop = getDesktopBridge();
-  if (desktop?.openExternal && (info.exeUrl || info.releaseHtmlUrl)) {
-    await desktop.openExternal(info.exeUrl || info.releaseHtmlUrl);
-    return `Téléchargement de la version Windows v${info.latestVersion} lancé !`;
+  if (desktop?.openExternal && (info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl)) {
+    await desktop.openExternal(info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl);
+    return {
+      status: 'desktop-download',
+      message: `Téléchargement de la version Windows v${info.latestVersion} lancé dans votre navigateur !`
+    };
   }
 
-  // Web / PWA fallback: clear caches and reload cleanly
-  if ('caches' in window) {
-    const keys = await caches.keys();
-    await Promise.all(keys.map(k => caches.delete(k)));
+  // Web / browser / PWA mode: do NOT trigger an infinite reload loop back to the same version.
+  // Instead, clear stale caches if any and let SettingsSheet display the direct APK/EXE download links.
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    const keys = await caches.keys().catch(() => []);
+    await Promise.all(keys.map(k => caches.delete(k).catch(() => false)));
   }
-  window.location.reload();
-  return 'Rechargement de la dernière version web...';
+
+  return {
+    status: 'web-downloads',
+    message: `Version v${info.latestVersion} disponible : sur le web, la mise à jour native ne s'installe pas automatiquement. Utilisez les boutons ci-dessous pour télécharger l'APK Android, l'installeur Windows ou recharger le cache web.`
+  };
 }
 
 export async function resetToBuiltInApkBundle(): Promise<void> {
-  if (Capacitor.isNativePlatform()) {
+  if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('GithubOta')) {
     await GithubOta.resetToBuiltInBundle();
   }
 }

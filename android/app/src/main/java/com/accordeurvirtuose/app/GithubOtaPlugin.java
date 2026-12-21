@@ -61,28 +61,48 @@ public class GithubOtaPlugin extends Plugin {
                 }
 
                 String safeVersion = version.replaceAll("[^a-zA-Z0-9._-]", "_");
+                File stagingDir = new File(bundlesRoot, safeVersion + "_tmp_" + System.currentTimeMillis());
                 File targetDir = new File(bundlesRoot, safeVersion);
-                if (targetDir.exists()) {
-                    deleteRecursive(targetDir);
+                if (stagingDir.exists()) {
+                    deleteRecursive(stagingDir);
                 }
-                targetDir.mkdirs();
+                stagingDir.mkdirs();
 
-                downloadAndUnzip(downloadUrl, targetDir);
+                downloadAndUnzip(downloadUrl, stagingDir);
 
-                File indexFile = new File(targetDir, "index.html");
+                File stagedBundleRoot = stagingDir;
+                File indexFile = new File(stagingDir, "index.html");
                 if (!indexFile.exists()) {
                     // Check if zip wrapped files inside a single subfolder like dist/
-                    File distSub = new File(targetDir, "dist");
+                    File distSub = new File(stagingDir, "dist");
                     if (new File(distSub, "index.html").exists()) {
-                        targetDir = distSub;
+                        stagedBundleRoot = distSub;
                     } else {
-                        deleteRecursive(targetDir);
+                        deleteRecursive(stagingDir);
                         call.reject("Le paquet téléchargé ne contient pas index.html.");
                         return;
                     }
                 }
 
-                final String finalPath = targetDir.getAbsolutePath();
+                // Swap into final versioned directory only after staging succeeded
+                File finalDir = targetDir;
+                if (targetDir.exists()) {
+                    // If reinstalling the exact same version while active, keep a unique folder name
+                    finalDir = new File(bundlesRoot, safeVersion + "_" + System.currentTimeMillis());
+                }
+
+                if (!stagedBundleRoot.renameTo(finalDir)) {
+                    // Fallback: copy failed rename across paths (should be same filesystem)
+                    deleteRecursive(stagingDir);
+                    call.reject("Impossible de finaliser le dossier de mise à jour.");
+                    return;
+                }
+
+                if (!stagedBundleRoot.equals(stagingDir) && stagingDir.exists()) {
+                    deleteRecursive(stagingDir);
+                }
+
+                final String finalPath = finalDir.getAbsolutePath();
 
                 // Persist into Capacitor's native WebView settings so it survives restarts
                 SharedPreferences capPrefs = getContext().getSharedPreferences(WebView.WEBVIEW_PREFS_NAME, Activity.MODE_PRIVATE);
@@ -91,11 +111,12 @@ public class GithubOtaPlugin extends Plugin {
                 SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Activity.MODE_PRIVATE);
                 otaPrefs.edit().putString(KEY_OTA_VERSION, version).apply();
 
-                // Clean older OTA bundles to keep storage minimal
+                // Clean older OTA bundles to keep storage minimal (using exact/separator match)
                 File[] children = bundlesRoot.listFiles();
                 if (children != null) {
                     for (File child : children) {
-                        if (!finalPath.startsWith(child.getAbsolutePath())) {
+                        String childPath = child.getAbsolutePath();
+                        if (!finalPath.equals(childPath) && !finalPath.startsWith(childPath + File.separator)) {
                             deleteRecursive(child);
                         }
                     }
@@ -107,8 +128,15 @@ public class GithubOtaPlugin extends Plugin {
                 ret.put("bundlePath", finalPath);
                 call.resolve(ret);
 
-                // Switch live WebView base path immediately
-                getActivity().runOnUiThread(() -> getBridge().setServerBasePath(finalPath));
+                // Switch live WebView base path shortly after resolving so JS receives success state
+                if (getActivity() != null && getBridge() != null && getBridge().getWebView() != null) {
+                    getActivity().runOnUiThread(() ->
+                        getBridge().getWebView().postDelayed(
+                            () -> getBridge().setServerBasePath(finalPath),
+                            200
+                        )
+                    );
+                }
             } catch (Exception ex) {
                 call.reject("Erreur installation mise à jour OTA : " + ex.getMessage(), ex);
             }
@@ -139,10 +167,11 @@ public class GithubOtaPlugin extends Plugin {
             ZipEntry entry;
             byte[] buffer = new byte[8192];
             while ((entry = zis.getNextEntry()) != null) {
-                File outFile = new File(targetDir, entry.getName());
+                String entryName = entry.getName().replace('\\', '/');
+                File outFile = new File(targetDir, entryName);
                 String canonicalOut = outFile.getCanonicalPath();
                 if (!canonicalOut.equals(canonicalTargetDir) && !canonicalOut.startsWith(canonicalTargetDir + File.separator)) {
-                    throw new IOException("Chemin ZIP invalide : " + entry.getName());
+                    throw new IOException("Chemin ZIP invalide : " + entryName);
                 }
 
                 if (canonicalOut.equals(canonicalTargetDir)) {
@@ -179,7 +208,8 @@ public class GithubOtaPlugin extends Plugin {
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "AccordeurVirtuose-Android-OTA");
+        conn.setRequestProperty("User-Agent", "Accordia-Android-OTA");
+        conn.setRequestProperty("Accept", "application/octet-stream, */*");
 
         int status = conn.getResponseCode();
         if (status == HttpURLConnection.HTTP_MOVED_TEMP ||
@@ -195,7 +225,8 @@ public class GithubOtaPlugin extends Plugin {
             if (location == null || location.isEmpty()) {
                 throw new IOException("Redirection sans en-tête Location.");
             }
-            return openWithRedirects(location, remainingRedirects - 1);
+            String resolvedLocation = new URL(url, location).toString();
+            return openWithRedirects(resolvedLocation, remainingRedirects - 1);
         }
 
         if (status < 200 || status >= 300) {
