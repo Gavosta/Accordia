@@ -438,6 +438,15 @@ export async function pullDriveToLocalFull(
       token
     );
     offlineSyncManager.markSynced(downloaded.metadata.modifiedTime || new Date().toISOString());
+    notifyDataRestored({
+      songsCount: stats.songsCount,
+      instrumentsCount: stats.instrumentsCount,
+      sessionsCount: stats.sessionsCount,
+      recordingsCount: stats.recordingsCount,
+      downloadedTakesCount: restoredAudio,
+      settings: downloaded.payload.settings,
+      currentInstrumentId: downloaded.payload.currentInstrumentId
+    });
     return {
       metadata: downloaded.metadata,
       mergedPayload: downloaded.payload,
@@ -478,6 +487,15 @@ export async function pullDriveToLocalFull(
   }
 
   offlineSyncManager.markSynced(downloaded.metadata.modifiedTime || new Date().toISOString());
+  notifyDataRestored({
+    songsCount: mergeRes.songsCount,
+    instrumentsCount: mergeRes.instrumentsCount,
+    sessionsCount: mergeRes.sessionsCount,
+    recordingsCount: mergeRes.recordingsCount,
+    downloadedTakesCount,
+    settings: mergeRes.mergedPayload.settings,
+    currentInstrumentId: mergeRes.mergedPayload.currentInstrumentId
+  });
   return {
     metadata: downloaded.metadata,
     mergedPayload: mergeRes.mergedPayload,
@@ -488,6 +506,41 @@ export async function pullDriveToLocalFull(
     uploadedTakesCount: 0,
     downloadedTakesCount
   };
+}
+
+export interface DataRestoredEventDetail {
+  songsCount: number;
+  instrumentsCount: number;
+  sessionsCount: number;
+  recordingsCount: number;
+  downloadedTakesCount: number;
+  settings?: TunerSettings;
+  currentInstrumentId?: string;
+}
+
+function notifyDataRestored(detail: DataRestoredEventDetail): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<DataRestoredEventDetail>('accordia:data-restored', { detail }));
+  }
+}
+
+/**
+ * Automatically check Google Drive on sign-in and non-destructively merge/restore
+ * songs, custom tunings, tuning sessions, studio recordings, and settings.
+ */
+export async function autoRestoreFromDriveOnLogin(
+  localSettings: TunerSettings,
+  localInstrumentId: string,
+  tokenOverride?: string
+): Promise<{
+  restored: boolean;
+  result: FullDriveSyncResult | null;
+}> {
+  const result = await pullDriveToLocalFull('merge', localSettings, localInstrumentId, tokenOverride);
+  if (!result) {
+    return { restored: false, result: null };
+  }
+  return { restored: true, result };
 }
 
 /**
@@ -564,6 +617,15 @@ export async function performFullBidirectionalDriveSync(
   // 3. Upload merged JSON manifest back to Google Drive
   const savedMeta = await uploadUserBackupToDrive(mergeRes.mergedPayload, token, mainFile);
   offlineSyncManager.markSynced(savedMeta.modifiedTime || new Date().toISOString());
+  notifyDataRestored({
+    songsCount: mergeRes.songsCount,
+    instrumentsCount: mergeRes.instrumentsCount,
+    sessionsCount: mergeRes.sessionsCount,
+    recordingsCount: mergeRes.recordingsCount,
+    downloadedTakesCount,
+    settings: mergeRes.mergedPayload.settings,
+    currentInstrumentId: mergeRes.mergedPayload.currentInstrumentId
+  });
 
   return {
     metadata: savedMeta,

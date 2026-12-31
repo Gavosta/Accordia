@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { TuningSessionRecord, NotationSystem } from '../types/tuner';
 import { getTuningSessions, deleteTuningSession, clearAllTuningSessions, exportTuningLogsCSV } from '../utils/tuningLogStorage';
+import { tunerDatabase } from '../utils/tunerDatabase';
 import { SOLFEGE_MAP } from '../utils/temperaments';
 import { 
   History, 
@@ -60,9 +61,18 @@ export const TuningLogSheet: React.FC<TuningLogSheetProps> = ({
   const [selectedStringFilter, setSelectedStringFilter] = useState<string>('all');
   const [chartMetric, setChartMetric] = useState<'cents' | 'hz'>('cents');
 
-  const sessions = useMemo(() => {
-    void refreshKey;
-    return isOpen ? getTuningSessions() : [];
+  const [sessions, setSessions] = useState<TuningSessionRecord[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSessions([]);
+      return;
+    }
+    setSessions(getTuningSessions());
+    const unsubscribe = tunerDatabase.subscribe(() => {
+      setSessions([...tunerDatabase.getSessions()]);
+    });
+    return unsubscribe;
   }, [isOpen, refreshKey]);
 
   // Collect distinct string names across sessions
@@ -155,7 +165,7 @@ export const TuningLogSheet: React.FC<TuningLogSheetProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-neutral-900 border-t sm:border border-neutral-800 rounded-t-3xl sm:rounded-3xl w-full max-w-xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
+      <div className="studio-panel border-t sm:border border-neutral-800/90 rounded-t-3xl sm:rounded-3xl w-full max-w-xl lg:max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
         {/* Drag handle */}
         <div className="sm:hidden pt-3 pb-1">
           <div className="w-10 h-1 bg-neutral-700 rounded-full mx-auto" />

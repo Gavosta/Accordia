@@ -113,7 +113,7 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
   if (!isOpen) return null;
 
   return (
-    <div className={`fixed inset-0 z-50 flex flex-col ${isDarkTheme ? 'bg-[#0f1117] text-white' : 'bg-slate-50 text-slate-900'} animate-in fade-in duration-150`}>
+    <div className={`fixed top-0 left-0 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(58px+env(safe-area-inset-bottom,0px))] z-40 flex flex-col ${isDarkTheme ? 'bg-[#0f1117] text-white' : 'bg-slate-50 text-slate-900'} animate-in fade-in duration-150`}>
       {/* 1. TOP HEADER BANNER */}
       <header className="pt-safe-header bg-gradient-to-r from-purple-950 via-indigo-950 to-purple-950 border-b border-purple-800/40 px-4 py-3 shrink-0 shadow-lg text-white">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -128,14 +128,6 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
                 </h1>
               </div>
             </div>
-
-            <button
-              onClick={onClose}
-              className="md:hidden w-8 h-8 rounded-full flex items-center justify-center text-purple-200 hover:text-white hover:bg-purple-900/50"
-              aria-label="Fermer"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
           {/* Controls: Mode switcher + Search + Theme + Close */}
@@ -196,14 +188,6 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
                 </button>
               )}
             </div>
-
-            <button
-              onClick={onClose}
-              className="hidden md:flex w-8 h-8 rounded-xl bg-purple-900/50 border border-purple-700/50 items-center justify-center text-purple-300 hover:text-white transition-colors"
-              aria-label="Fermer"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
@@ -514,7 +498,7 @@ export const UltimateChordChartSheet: React.FC<UltimateChordChartSheetProps> = (
           /* ============================================================== */
           /* MODE 2: ACCORDS PAR GAMME & TONALITÉ (HARMONISATION)           */
           /* ============================================================== */
-          <div className="max-w-5xl mx-auto space-y-6">
+          <div className="max-w-7xl mx-auto space-y-5">
             {/* Scale Header Card */}
             <div className={`p-4 rounded-2xl border ${
               isDarkTheme 

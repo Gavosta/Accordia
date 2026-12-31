@@ -90,7 +90,7 @@ export const StrobeVisualizer: React.FC<StrobeVisualizerProps> = ({
   }, [cents, inTune, isActive]);
 
   return (
-    <div className="w-full max-w-sm mx-auto px-4 py-2">
+    <div className="w-full max-w-sm md:max-w-md lg:max-w-lg mx-auto px-2 sm:px-4 py-1.5">
       <div className="flex items-center justify-between text-[11px] text-neutral-400 mb-1 font-mono">
         <span>◀ Bémol (Flat)</span>
         <span className={inTune && isActive ? 'text-emerald-400 font-bold' : 'text-neutral-500'}>

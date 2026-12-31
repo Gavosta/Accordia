@@ -348,38 +348,26 @@ export const LiveSessionRecorderSheet: React.FC<LiveSessionRecorderSheetProps> =
   const CHROMATIC_SCALE: NoteName[] = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-neutral-900 border-t sm:border border-neutral-800 rounded-t-3xl sm:rounded-3xl w-full max-w-xl max-h-[95vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
-        {/* Drag handle */}
-        <div className="sm:hidden pt-3 pb-1">
-          <div className="w-10 h-1 bg-neutral-700 rounded-full mx-auto" />
-        </div>
-
+    <div className="fixed top-0 left-0 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(58px+env(safe-area-inset-bottom,0px))] z-40 flex flex-col bg-[#0b0b0e] text-white animate-in fade-in duration-150">
+      <div className="w-full max-w-4xl mx-auto h-full flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-neutral-800">
+        <div className="pt-safe-header flex items-center justify-between px-4 sm:px-5 py-3 border-b border-neutral-800 bg-[#121216] shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
               <Radio className="w-4 h-4" />
             </div>
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <span>Studio & Détection d'Accords</span>
+                <span>Studio &amp; Détection d&apos;Accords</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-mono font-semibold">
                   Live
                 </span>
               </h2>
               <p className="text-xs text-neutral-400">
-                Reconnaissance d'accords en direct et enregistrement de séances
+                Reconnaissance d&apos;accords en direct et enregistrement de séances
               </p>
             </div>
           </div>
-
-          <button
-            onClick={onClose}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {/* Body */}

@@ -74,7 +74,7 @@ jobs:
         env:
           APP_VERSION: ${{ needs.compute-version.outputs.version }}
           RUN_NUMBER: ${{ needs.compute-version.outputs.run_number }}
-        run: printf '{"version":"%s","runNumber":%s,"commit":"%s","bundleAssetName":"web-update-bundle.zip","apkAssetName":"Accordia.apk","winSetupAssetName":"Accordia-Setup.exe","winPortableAssetName":"Accordia-Portable.exe"}' "$APP_VERSION" "$RUN_NUMBER" "${GITHUB_SHA::7}" > update-manifest.json
+        run: printf '{"version":"%s","runNumber":%s,"commit":"%s","bundleAssetName":"web-update-bundle.zip","apkAssetName":"Accordia.apk","winSetupAssetName":"Accordia-Setup.exe"}' "$APP_VERSION" "$RUN_NUMBER" "${GITHUB_SHA::7}" > update-manifest.json
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
@@ -157,7 +157,7 @@ jobs:
           npm install --no-audit --no-fund
           npm version $env:APP_VERSION --no-git-tag-version --allow-same-version
 
-      - name: Package Windows Setup & Portable EXE
+      - name: Package Windows Setup EXE
         working-directory: desktop
         run: npm run dist:win
 
@@ -167,7 +167,6 @@ jobs:
           name: windows-release-assets
           path: |
             desktop/release/Accordia-Setup.exe
-            desktop/release/Accordia-Portable.exe
 
   publish-release:
     name: Publish Versioned GitHub Release
@@ -196,12 +195,11 @@ jobs:
           name: Accordia v${{ needs.compute-version.outputs.version }}
           body: |
             ### Accordia v${{ needs.compute-version.outputs.version }}
-            - **Windows** : téléchargez `Accordia-Setup.exe` (installeur) ou `Accordia-Portable.exe` (sans installation). Connectez-vous avec votre compte Google dans **Paramètres** pour récupérer vos tablatures, chansons, accordages et enregistrements.
+            - **Windows** : téléchargez `Accordia-Setup.exe` (installeur). Les prochaines mises à jour s'installent directement depuis **Paramètres → Mise à jour** sans réinstaller. Connectez-vous avec Google pour restaurer automatiquement vos tablatures, chansons, accordages et enregistrements.
             - **Android** : téléchargez `Accordia.apk` ou mettez à jour en direct depuis l'application (**Paramètres → Mise à jour de l'application**).
           make_latest: true
           files: |
             release-assets/Accordia.apk
             release-assets/Accordia-Setup.exe
-            release-assets/Accordia-Portable.exe
             release-assets/web-update-bundle.zip
             release-assets/update-manifest.json

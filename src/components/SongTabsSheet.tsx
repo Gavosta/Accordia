@@ -591,7 +591,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#111113] text-white animate-in fade-in duration-150">
+    <div className="fixed top-0 left-0 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(58px+env(safe-area-inset-bottom,0px))] z-40 flex flex-col bg-[#111113] text-white animate-in fade-in duration-150">
       {/* 1. TOP HEADER */}
       <header className="pt-safe-header px-3 sm:px-4 py-2 bg-[#18181b] border-b border-neutral-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
@@ -742,15 +742,6 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
               <Trash2 className="w-4 h-4" />
             </button>
           )}
-
-          {/* Close sheet */}
-          <button
-            onClick={onClose}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
-            title="Fermer"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
       </header>
 
@@ -1207,7 +1198,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin select-text"
       >
-        <div className={`max-w-3xl mx-auto space-y-2 font-mono leading-relaxed ${
+        <div className={`max-w-5xl mx-auto space-y-2 font-mono leading-relaxed ${
           fontSize === 'sm' ? 'text-sm' : fontSize === 'lg' ? 'text-lg' : 'text-base'
         }`}>
           {/* Visual section for recently imported tabs */}
@@ -1261,35 +1252,6 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-xl font-black text-white">Aucune tablature ni paroles</h2>
-                <p className="text-sm text-neutral-400 max-w-md mx-auto">
-                  Votre bibliothèque est vide. Ajoutez une chanson manuellement, importez un PDF ou récupérez vos fichiers depuis Google Drive.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                <button
-                  onClick={handleOpenCreateModal}
-                  className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-neutral-950 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Ajouter Tab</span>
-                </button>
-                <button
-                  onClick={() => setIsPdfModalOpen(true)}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>Importer PDF</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setDriveModalMode('import');
-                    setIsDriveModalOpen(true);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
-                >
-                  <Cloud className="w-4 h-4" />
-                  <span>Google Drive</span>
-                </button>
               </div>
             </div>
           ) : (

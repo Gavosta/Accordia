@@ -24,6 +24,7 @@ interface InteractiveInstrumentTunerProps {
   onPlayStringReference: (str: InstrumentString) => void;
   selectedCapoFret: number;
   livePitchRef?: React.MutableRefObject<PitchDetectionResult | null>;
+  desktopMicCta?: React.ReactNode;
 }
 
 export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProps> = ({
@@ -37,7 +38,8 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
   tunedStringIds,
   onPlayStringReference,
   selectedCapoFret,
-  livePitchRef
+  livePitchRef,
+  desktopMicCta
 }) => {
   // Direct SVG refs for 60fps zero-lag needle and string vibration without React re-renders
   const needleRef = useRef<SVGGElement | null>(null);
@@ -206,28 +208,28 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
     : '● Stable';
 
   return (
-    <div className="w-full max-w-lg mx-auto bg-neutral-950 border border-neutral-800 rounded-3xl p-3.5 sm:p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
+    <div className="w-full studio-panel border border-neutral-800/90 rounded-3xl p-3 sm:p-4 lg:p-5 relative overflow-hidden">
       {/* Glow halo when in tune */}
       {inTune && isSignalActive && (
-        <div className="absolute inset-0 bg-emerald-500/10 pointer-events-none animate-pulse rounded-3xl" />
+        <div className="absolute inset-0 bg-emerald-500/8 pointer-events-none animate-pulse rounded-3xl" />
       )}
 
       {/* Top bar: Instrument name & Tuned count badge */}
-      <div className="flex items-center justify-between mb-2 px-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-neutral-300">
+      <div className="flex items-center justify-between mb-1.5 lg:mb-3 px-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs sm:text-sm font-bold text-neutral-200 truncate">
             {currentInstrument.name}
           </span>
           {selectedCapoFret > 0 && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-semibold">
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-semibold shrink-0">
               Capo {selectedCapoFret}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {strings.length > 0 && (
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-neutral-900 border border-neutral-800 text-neutral-400">
+            <span className="text-[10px] sm:text-[11px] font-mono px-2 py-0.5 rounded-full bg-neutral-900 border border-neutral-800 text-neutral-400">
               {tunedCount}/{strings.length} accordées
             </span>
           )}
@@ -245,8 +247,11 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
         </div>
       </div>
 
+      {/* Responsive Cockpit Grid: stacked compact on mobile, 2-column studio view on Windows/desktop */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.08fr)_minmax(340px,0.92fr)] gap-2 lg:gap-6 lg:items-center">
+      <div className="flex flex-col items-center justify-center">
       {/* 1. PRECISION 60FPS METER DISPLAY */}
-      <div className="relative w-full aspect-[2.4/1] max-h-36 flex flex-col items-center justify-center">
+      <div className="relative w-full max-w-md lg:max-w-lg aspect-[2.35/1] max-h-32 sm:max-h-36 lg:max-h-56 flex flex-col items-center justify-center">
         <svg className="w-full h-full overflow-visible" viewBox="-120 -80 240 105">
           <defs>
             <linearGradient id="meterGradient" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -406,15 +411,15 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
       </div>
 
       {/* Live Tuning Direction & Pitch Movement Trend Guidance Banner */}
-      <div className="my-2 py-1.5 border-y border-neutral-850 text-center space-y-1">
-        <div className={`text-xs flex items-center justify-center gap-1.5 transition-all ${guidance.color}`}>
+      <div className="w-full max-w-md my-1.5 lg:my-3 py-1.5 border-y border-neutral-800/80 text-center space-y-0.5">
+        <div className={`text-xs lg:text-sm flex items-center justify-center gap-1.5 transition-all ${guidance.color}`}>
           {guidance.status === 'intune' && <Sparkles className="w-3.5 h-3.5 text-emerald-400 fill-current" />}
           {guidance.status === 'flat' && <ArrowUp className="w-3.5 h-3.5 text-amber-400 animate-bounce" />}
           {guidance.status === 'sharp' && <ArrowDown className="w-3.5 h-3.5 text-rose-400 animate-bounce" />}
           <span>{guidance.text}</span>
         </div>
         {trendText && (
-          <div className="text-[10px] font-mono text-neutral-400">
+          <div className="text-[10px] lg:text-[11px] font-mono text-neutral-400">
             Mouvement détecté :{' '}
             <span
               className={
@@ -431,27 +436,36 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
         )}
       </div>
 
+      {/* Desktop integrated Mic CTA */}
+      {desktopMicCta && (
+        <div className="hidden lg:flex w-full justify-center mt-2">
+          {desktopMicCta}
+        </div>
+      )}
+      </div>
+
       {/* 2. THE VISUAL INSTRUMENT HEADSTOCK & VIBRATING STRINGS */}
+      <div className="w-full lg:border-l lg:border-neutral-800/70 lg:pl-6 flex flex-col justify-center">
       {!isChromatic ? (
         <div className="w-full relative overflow-hidden">
           <div className="relative z-10 flex items-center justify-between mb-1 px-1">
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-amber-400" />
-              <span className="text-[11px] uppercase font-mono font-bold tracking-wider text-neutral-400">
-                Tête & Mécaniques de l'Instrument
+              <div className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              <span className="text-[10px] lg:text-[11px] uppercase font-mono font-bold tracking-wider text-neutral-400">
+                Tête &amp; Mécaniques
               </span>
             </div>
 
             <span className="text-[10px] text-neutral-500 font-mono">
-              Touchez une cheville pour écouter
+              Touchez une cheville
             </span>
           </div>
 
-          <div className="relative z-10 w-full flex justify-center py-1">
+          <div className="relative z-10 w-full flex justify-center py-0.5">
             <svg
-              className="w-full max-w-md h-auto"
+              className="w-full max-w-[300px] sm:max-w-[340px] lg:max-w-md max-h-[38vh] sm:max-h-[44vh] lg:max-h-[54vh] h-auto"
               viewBox="0 0 380 440"
-              style={{ filter: 'drop-shadow(0 10px 20px rgba(0,0,0,0.5))' }}
+              style={{ filter: 'drop-shadow(0 12px 24px rgba(0,0,0,0.55))' }}
             >
               <defs>
                 <linearGradient id="headstockWood" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -764,15 +778,17 @@ export const InteractiveInstrumentTuner: React.FC<InteractiveInstrumentTunerProp
           </div>
         </div>
       ) : (
-        <div className="w-full bg-neutral-950 border border-neutral-800 rounded-3xl p-5 text-center shadow-xl">
+        <div className="w-full bg-neutral-950/90 border border-neutral-800 rounded-2xl p-6 text-center shadow-inner">
           <div className="text-xs text-neutral-400 font-mono mb-2">
             Mode Chromatique : Résonance universelle 12 demi-tons
           </div>
           <div className="text-sm font-semibold text-emerald-400">
-            Faites sonner n'importe quelle note sur votre instrument
+            Faites sonner n&apos;importe quelle note sur votre instrument
           </div>
         </div>
       )}
+      </div>
+      </div>
     </div>
   );
 };

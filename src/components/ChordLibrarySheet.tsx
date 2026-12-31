@@ -8,7 +8,6 @@ import {
 } from '../utils/guitarVoicingsDatabase';
 import { toneGenerator } from '../utils/audioToneGenerator';
 import { 
-  ArrowLeft, 
   Settings, 
   Volume2, 
   Play, 
@@ -124,18 +123,13 @@ export const ChordLibrarySheet: React.FC<ChordLibrarySheetProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#121212] text-white animate-in fade-in duration-150">
-      {/* 1. TOP APP BAR (← Chord Library ⚙️) */}
+    <div className="fixed top-0 left-0 right-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(58px+env(safe-area-inset-bottom,0px))] z-40 flex flex-col bg-[#121212] text-white animate-in fade-in duration-150">
+      {/* 1. TOP APP BAR (Chord Library ⚙️) */}
       <header className="pt-safe-header min-h-14 py-1.5 px-4 flex items-center justify-between border-b border-neutral-800/80 bg-[#161616] shrink-0">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onClose}
-            className="w-10 h-10 rounded-full flex items-center justify-center text-neutral-300 hover:text-white hover:bg-neutral-800 transition-colors"
-            aria-label="Retour à l'accordeur"
-          >
-            <ArrowLeft className="w-6 h-6" />
-          </button>
-          
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+            <Music className="w-4 h-4" />
+          </div>
           <h1 className="text-lg font-bold tracking-tight text-white">
             Chord Library
           </h1>

@@ -21,6 +21,7 @@ import {
   DriveUserFile,
   DriveAuthError,
   signInWithGoogleDrive,
+  autoRestoreFromDriveOnLogin,
   getCachedDriveToken,
   listUserDriveFiles,
   importDriveFileIntoLocal,
@@ -149,6 +150,23 @@ export const GoogleDriveBrowserModal: React.FC<GoogleDriveBrowserModalProps> = (
       const res = await signInWithGoogleDrive();
       setNeedsReauth(false);
       onGoogleAuthUpdated?.(res.user, true);
+      if (settings) {
+        try {
+          const autoRes = await autoRestoreFromDriveOnLogin(
+            settings,
+            currentInstrumentId || 'guitar-standard',
+            res.accessToken
+          );
+          if (autoRes.restored && autoRes.result) {
+            onSongsImported?.(autoRes.result.mergedPayload.songs || []);
+            setStatusMessage(
+              `Sauvegarde restaurée automatiquement : ${autoRes.result.songsCount} tab(s), ${autoRes.result.recordingsCount} enregistrement(s), ${autoRes.result.instrumentsCount} accordage(s).`
+            );
+          }
+        } catch {
+          // Non-blocking: continue browsing Drive even if no appData backup exists yet
+        }
+      }
       if (mode === 'import') {
         await fetchFiles(searchQuery, filter);
       }

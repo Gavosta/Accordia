@@ -11,7 +11,9 @@
     "lint": "tsc --noEmit",
     "cap:sync": "npx cap sync android",
     "cap:open": "npx cap open android",
-    "android:apk": "npm run build && npx cap sync android && cd android && ./gradlew assembleDebug"
+    "android:apk": "npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
+    "desktop:start": "npm run build && cd desktop && npm start",
+    "desktop:win": "npm run build && cd desktop && npm run dist:win"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

@@ -16,7 +16,11 @@ import {
   Guitar,
   Wifi,
   WifiOff,
-  RefreshCw
+  RefreshCw,
+  Cloud,
+  Check,
+  X,
+  Save
 } from 'lucide-react';
 import { GoogleUserProfile } from '../utils/googleDriveSync';
 import { OfflineSyncSnapshot } from '../utils/offlineSyncManager';
@@ -51,6 +55,11 @@ interface TunerDisplayProps {
   selectedCapoFret: number;
   mediaStream: MediaStream | null;
   googleUser?: GoogleUserProfile | null;
+  hasDriveToken?: boolean;
+  isGoogleSyncing?: boolean;
+  onQuickGoogleConnect?: () => void;
+  driveRestoreNotice?: { type: 'success' | 'info' | 'error'; message: string } | null;
+  onDismissDriveNotice?: () => void;
   hasUpdateAvailable?: boolean;
   offlineSync?: OfflineSyncSnapshot;
 }
@@ -69,15 +78,18 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
   onPlayStringReference,
   onOpenInstrumentSheet,
   onOpenTranspositionSheet,
-  onOpenChordLibrary,
-  onOpenChordChart,
-  onOpenScaleLibrary,
-  onOpenStudio,
   onOpenSettings,
+  onSaveCurrentSession,
+  canSaveCurrentSession,
   hasMicPermissionError,
   onSimulateSound,
   selectedCapoFret,
   googleUser = null,
+  hasDriveToken = false,
+  isGoogleSyncing = false,
+  onQuickGoogleConnect,
+  driveRestoreNotice = null,
+  onDismissDriveNotice,
   hasUpdateAvailable = false,
   offlineSync
 }) => {
@@ -91,45 +103,164 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
   const isActive = isListening && pitchResult !== null && pitchResult.frequency > 0;
   const pendingCount = offlineSync?.pendingCount || 0;
   const isOnline = offlineSync?.isOnline ?? true;
+  const isDriveReady = Boolean(googleUser && hasDriveToken);
+
+  const micCtaButton = (compact = false) => (
+    <div className="flex flex-col items-center w-full">
+      <button
+        onClick={onToggleListening}
+        className={`w-full ${compact ? 'max-w-sm h-12' : 'max-w-md h-12 sm:h-13'} rounded-2xl font-bold text-sm flex items-center justify-center gap-2.5 transition-all shadow-lg active:scale-[0.985] ${
+          isListening
+            ? 'bg-gradient-to-r from-rose-500 to-rose-600 hover:from-rose-400 hover:to-rose-500 text-white shadow-rose-500/20 ring-2 ring-rose-500/20'
+            : 'bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 shadow-emerald-500/20 ring-2 ring-emerald-500/20'
+        }`}
+        aria-label={isListening ? "Arrêter l'accordeur" : "Activer l'accordeur"}
+      >
+        {isListening ? (
+          <>
+            <MicOff className="w-4.5 h-4.5 shrink-0" />
+            <span>Arrêter l&apos;écoute</span>
+          </>
+        ) : (
+          <>
+            <Mic className="w-4.5 h-4.5 shrink-0" />
+            <span>Activer l&apos;accordeur</span>
+          </>
+        )}
+      </button>
+      <span className="text-[10px] text-neutral-500 mt-1 font-mono tracking-tight">
+        {isListening
+          ? 'Écoute continue ultra-sensible active'
+          : 'Appuyez pour lancer la détection acoustique'}
+      </span>
+    </div>
+  );
 
   return (
-    <div className="flex flex-col min-h-[calc(100vh-4rem)] max-w-lg md:max-w-2xl mx-auto w-full px-3 sm:px-5 pt-safe-header pb-24">
-      {/* Top Bar Contract: Brand + Uncluttered Quick Actions (Protected from mobile status bar) */}
-      <header className="flex items-center justify-between gap-2 py-2 border-b border-neutral-800/80 mb-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div className="flex flex-col min-h-[calc(100dvh-3.75rem)] max-w-lg md:max-w-3xl lg:max-w-6xl xl:max-w-7xl mx-auto w-full px-2.5 sm:px-4 lg:px-6 pt-safe-header pb-[72px] sm:pb-[78px]">
+      {/* Compact Top Bar: Brand + Desktop Quick Tools + Google Drive Quick Connect + Settings */}
+      <header className="flex items-center justify-between gap-2 py-1.5 sm:py-2 border-b border-neutral-800/70 mb-2">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           <img
             src="/icon-192.png"
             alt="Accordia"
-            className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm ring-1 ring-white/10 shrink-0 object-cover"
           />
           <div className="flex flex-col min-w-0">
-            <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5 truncate">
-              <span className="truncate">ACCORDIA</span>
+            <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-none truncate">
+              ACCORDIA
             </h1>
+            <span className="hidden sm:block text-[9px] font-mono uppercase tracking-[0.14em] text-emerald-400/80 mt-0.5 leading-none">
+              Studio &amp; Tuner
+            </span>
           </div>
         </div>
 
-        {/* Header Right Actions (Compact on mobile, expanded on tablet/desktop) */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Right Actions: Quick Google Drive Connect/Avatar + Settings */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onQuickGoogleConnect && (
+            <button
+              onClick={onQuickGoogleConnect}
+              disabled={isGoogleSyncing || (!isDriveReady && !isOnline)}
+              className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all disabled:opacity-50 ${
+                isDriveReady
+                  ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200 hover:bg-emerald-950/60'
+                  : 'bg-neutral-900/90 border-neutral-800 text-neutral-200 hover:border-sky-500/45 hover:bg-sky-950/30'
+              }`}
+              title={
+                isDriveReady
+                  ? `Connecté à Google Drive (${googleUser?.email || 'Compte Google'})`
+                  : 'Se connecter à Google Drive et restaurer automatiquement vos données'
+              }
+            >
+              {isGoogleSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+              ) : googleUser?.photoURL && isDriveReady ? (
+                <img
+                  src={googleUser.photoURL}
+                  alt={googleUser.displayName || 'Google'}
+                  className="w-4 h-4 rounded-full object-cover shrink-0"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <Cloud className={`w-3.5 h-3.5 shrink-0 ${isDriveReady ? 'text-emerald-400' : 'text-sky-400'}`} />
+              )}
+              <span className="hidden sm:inline truncate max-w-[110px]">
+                {isGoogleSyncing
+                  ? 'Restauration...'
+                  : isDriveReady
+                  ? googleUser?.displayName?.split(' ')[0] || 'Drive actif'
+                  : 'Google Drive'}
+              </span>
+              {isDriveReady && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+              )}
+            </button>
+          )}
+
+          {canSaveCurrentSession && (
+            <button
+              onClick={onSaveCurrentSession}
+              className="hidden sm:flex min-h-[34px] px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold items-center gap-1 transition-colors"
+              title="Enregistrer cette session dans le journal"
+            >
+              <Save className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Sauver</span>
+            </button>
+          )}
+
           <button
             onClick={onOpenSettings}
-            className="relative min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-neutral-800/80 transition-colors"
+            className="relative min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center bg-neutral-900/80 border border-neutral-800 text-neutral-300 hover:text-white hover:border-neutral-700 hover:bg-neutral-800 transition-colors"
             title="Paramètres, Google Drive & Mises à jour"
             aria-label="Paramètres"
           >
             <Settings className="w-4 h-4" />
             {hasUpdateAvailable && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-sky-400 animate-ping" />
+              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-sky-400 animate-ping" />
             )}
           </button>
         </div>
       </header>
 
-      {/* Network & Offline Google Drive Sync Notification Strip (when pending edits exist) */}
+      {/* Auto-Restore Toast Banner */}
+      {driveRestoreNotice && (
+        <div
+          className={`mb-2 px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-[11px] animate-in fade-in ${
+            driveRestoreNotice.type === 'success'
+              ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+              : driveRestoreNotice.type === 'error'
+              ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+              : 'bg-sky-950/50 border-sky-500/35 text-sky-200'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            {driveRestoreNotice.type === 'success' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : driveRestoreNotice.type === 'error' ? (
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            ) : (
+              <Cloud className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            )}
+            <span className="truncate">{driveRestoreNotice.message}</span>
+          </span>
+          {onDismissDriveNotice && (
+            <button
+              onClick={onDismissDriveNotice}
+              className="p-0.5 text-neutral-400 hover:text-white shrink-0"
+              aria-label="Fermer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Network & Offline Google Drive Sync Notification Strip */}
       {googleUser && pendingCount > 0 && (
         <button
           onClick={onOpenSettings}
-          className={`mb-2.5 px-3 py-1.5 rounded-xl border flex items-center justify-between text-[11px] transition-colors text-left ${
+          className={`mb-2 px-3 py-1.5 rounded-xl border flex items-center justify-between text-[11px] transition-colors text-left ${
             isOnline
               ? 'bg-sky-950/40 border-sky-500/35 text-sky-200 hover:bg-sky-950/60'
               : 'bg-amber-950/35 border-amber-500/30 text-amber-200'
@@ -143,30 +274,31 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             )}
             <span className="truncate">
               {isOnline
-                ? `${offlineSync?.networkLabel || 'Connecté'} · ${pendingCount} ajout(s)/modif(s) prêts à synchroniser`
-                : `Hors-ligne · ${pendingCount} modif(s) sauvegardées localement`}
+                ? `${offlineSync?.networkLabel || 'Connecté'} · ${pendingCount} modif(s) à synchroniser`
+                : `Hors-ligne · ${pendingCount} modif(s) locales`}
             </span>
           </span>
           {isOnline && (
             <span className="flex items-center gap-1 text-[10px] font-bold text-sky-300 shrink-0 ml-2">
               <RefreshCw className="w-3 h-3" />
-              Synchroniser
+              Synchro
             </span>
           )}
         </button>
       )}
 
-      {/* Quick Selector Pill (Instrument) */}
-      <div className="mb-2.5">
+      {/* Unified Compact Control Bar: Instrument Selector + Calibration Chips + View Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 mb-2">
         <button
           onClick={onOpenInstrumentSheet}
-          className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 hover:border-neutral-700 flex items-center justify-between text-left transition-colors"
+          className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-neutral-900/90 border border-neutral-800/90 hover:border-neutral-700 flex items-center justify-between text-left transition-colors"
         >
-          <div className="truncate">
-            <span className="text-[10px] text-neutral-500 uppercase font-mono block leading-none">
-              Instrument
+          <div className="flex items-center gap-2 min-w-0">
+            <Guitar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-[10px] text-neutral-500 uppercase font-mono hidden md:inline shrink-0">
+              Instrument :
             </span>
-            <span className="text-xs font-bold text-neutral-200 truncate block mt-0.5">
+            <span className="text-xs font-bold text-neutral-100 truncate">
               {currentInstrument.name}
             </span>
           </div>
@@ -174,17 +306,64 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             Changer
           </span>
         </button>
+
+        {/* Calibration & Tolerance Chips on Tablet/Desktop */}
+        <div className="hidden md:flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={onOpenSettings}
+            className="h-[38px] px-2.5 rounded-xl bg-neutral-900/80 border border-neutral-800/90 hover:border-neutral-700 text-[11px] font-mono text-neutral-300 hover:text-white transition-colors"
+            title="Calibrage La4"
+          >
+            A4 <span className="text-emerald-400 font-bold">{settings.a4Frequency}</span>
+          </button>
+          <button
+            onClick={onOpenSettings}
+            className="h-[38px] px-2.5 rounded-xl bg-neutral-900/80 border border-neutral-800/90 hover:border-neutral-700 text-[11px] font-mono text-neutral-300 hover:text-white transition-colors"
+            title="Seuil de tolérance"
+          >
+            ±<span className="text-emerald-400 font-bold">{settings.toleranceCents}¢</span>
+          </button>
+        </div>
+
+        {/* View Switcher: Vue Instrument & Cordes vs Vue Cadran */}
+        <div className="flex items-center justify-center bg-neutral-900/90 p-0.5 rounded-xl border border-neutral-800/90 shrink-0 self-center sm:self-auto">
+          <button
+            onClick={() => setDisplayView('instrument')}
+            className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-all ${
+              displayView === 'instrument'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35 shadow-sm'
+                : 'text-neutral-400 hover:text-white border border-transparent'
+            }`}
+            title="Afficher l'instrument avec les cordes et le meter"
+          >
+            <Guitar className="w-3.5 h-3.5 text-amber-400" />
+            <span>Instrument</span>
+          </button>
+
+          <button
+            onClick={() => setDisplayView('gauge')}
+            className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-all ${
+              displayView === 'gauge'
+                ? 'bg-neutral-800 text-emerald-300 border border-neutral-700 shadow-sm'
+                : 'text-neutral-400 hover:text-white border border-transparent'
+            }`}
+            title="Afficher le cadran d'aiguille classique"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Cadran</span>
+          </button>
+        </div>
       </div>
 
       {/* Active Transposition / Capo Notice */}
       {hasTransposition && (
-        <div className="mb-2.5 px-3 py-1.5 rounded-xl bg-sky-950/40 border border-sky-500/30 flex items-center justify-between text-xs text-sky-200">
+        <div className="mb-2 px-3 py-1 rounded-xl bg-sky-950/40 border border-sky-500/30 flex items-center justify-between text-[11px] text-sky-200">
           <div className="flex items-center gap-1.5">
             <ArrowLeftRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span>
               {selectedCapoFret > 0
                 ? `Capodastre Case ${selectedCapoFret} (+${selectedCapoFret} demi-tons)`
-                : `Transposition active : ${activeTransInst.name}`}
+                : `Transposition : ${activeTransInst.name}`}
             </span>
           </div>
           <button
@@ -198,17 +377,17 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
 
       {/* Mic Permission Warning if Denied */}
       {hasMicPermissionError && (
-        <div className="mb-4 p-3.5 rounded-2xl bg-rose-950/40 border border-rose-500/50 text-rose-200 text-xs flex items-start gap-2.5">
-          <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+        <div className="mb-2.5 p-3 rounded-2xl bg-rose-950/40 border border-rose-500/45 text-rose-200 text-xs flex items-start gap-2.5">
+          <ShieldAlert className="w-4.5 h-4.5 text-rose-400 shrink-0 mt-0.5" />
           <div className="flex-1">
             <div className="font-bold text-rose-300">Accès microphone nécessaire</div>
-            <p className="mt-0.5 text-neutral-300">
-              Veuillez autoriser l&apos;accès au microphone dans votre navigateur ou sur votre mobile pour détecter l&apos;instrument en continu.
+            <p className="mt-0.5 text-neutral-300 text-[11px]">
+              Autorisez l&apos;accès au microphone dans votre navigateur ou sous Windows pour accorder en continu.
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
                 onClick={onToggleListening}
-                className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 rounded-lg text-[11px] font-semibold flex items-center gap-1.5"
               >
                 <Mic className="w-3.5 h-3.5" />
                 <span>Réessayer le micro</span>
@@ -216,10 +395,10 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
               {onSimulateSound && (
                 <button
                   onClick={onSimulateSound}
-                  className="px-3 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                  className="px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 rounded-lg text-[11px] font-semibold flex items-center gap-1.5"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Tester avec une note synthétique</span>
+                  <span>Tester une note</span>
                 </button>
               )}
             </div>
@@ -227,39 +406,9 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
         </div>
       )}
 
-      {/* View Switcher: Vue Instrument & Cordes vs Vue Cadran */}
-      <div className="flex items-center justify-center mb-2 px-1">
-        <div className="flex items-center gap-1 bg-neutral-900/90 p-1 rounded-2xl border border-neutral-800">
-          <button
-            onClick={() => setDisplayView('instrument')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              displayView === 'instrument'
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-            title="Afficher l'instrument avec les cordes et le meter"
-          >
-            <Guitar className="w-3.5 h-3.5 text-amber-400" />
-            <span>Vue Instrument</span>
-          </button>
-
-          <button
-            onClick={() => setDisplayView('gauge')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              displayView === 'gauge'
-                ? 'bg-neutral-800 text-emerald-300 border border-neutral-700 shadow-sm'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-            title="Afficher le cadran d'aiguille classique"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Vue Cadran</span>
-          </button>
-        </div>
-      </div>
-
+      {/* Main Stage */}
       {displayView === 'instrument' ? (
-        <div className="w-full flex-1 flex flex-col justify-center my-1">
+        <div className="w-full flex-1 flex flex-col justify-center">
           <InteractiveInstrumentTuner
             currentInstrument={currentInstrument}
             pitchResult={pitchResult}
@@ -272,11 +421,16 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             tunedStringIds={tunedStringIds}
             onPlayStringReference={onPlayStringReference}
             selectedCapoFret={selectedCapoFret}
+            desktopMicCta={micCtaButton(false)}
           />
+          {/* Mobile-only Mic CTA below card */}
+          <div className="lg:hidden mt-2 pt-1 flex flex-col items-center">
+            {micCtaButton(true)}
+          </div>
         </div>
       ) : (
-        <>
-          <div className="relative flex-1 flex flex-col justify-center items-center py-2">
+        <div className="w-full flex-1 studio-panel border border-neutral-800/90 rounded-3xl p-3.5 sm:p-5 lg:p-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)] gap-4 lg:gap-8 items-center">
+          <div className="flex flex-col items-center justify-center">
             {(settings.displayMode === 'needle' || settings.displayMode === 'both') && (
               <NeedleGauge
                 cents={pitchResult?.cents ?? 0}
@@ -296,7 +450,7 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             )}
 
             {(settings.displayMode === 'strobe' || settings.displayMode === 'both') && (
-              <div className="w-full mt-3">
+              <div className="w-full mt-2">
                 <StrobeVisualizer
                   cents={pitchResult?.cents ?? 0}
                   inTune={pitchResult?.inTune ?? false}
@@ -306,7 +460,7 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
             )}
           </div>
 
-          <div className="my-2">
+          <div className="flex flex-col items-center justify-center gap-4 lg:border-l lg:border-neutral-800/70 lg:pl-8">
             <StringSelector
               instrument={currentInstrument}
               selectedStringId={selectedStringId}
@@ -316,40 +470,13 @@ export const TunerDisplay: React.FC<TunerDisplayProps> = ({
               notation={settings.notation}
               onPlayStringReference={onPlayStringReference}
             />
+
+            <div className="w-full pt-2 flex flex-col items-center">
+              {micCtaButton(true)}
+            </div>
           </div>
-        </>
+        </div>
       )}
-
-      {/* Primary Microphone CTA Button */}
-      <div className="mt-auto pt-2 flex flex-col items-center">
-        <button
-          onClick={onToggleListening}
-          className={`w-full max-w-sm h-14 rounded-2xl font-bold text-sm flex items-center justify-center gap-2.5 transition-all shadow-xl active:scale-[0.98] ${
-            isListening
-              ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-rose-500/20 ring-4 ring-rose-500/10'
-              : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 shadow-emerald-500/20 ring-4 ring-emerald-500/10'
-          }`}
-          aria-label={isListening ? "Arrêter l'accordeur" : "Activer l'accordeur"}
-        >
-          {isListening ? (
-            <>
-              <MicOff className="w-5 h-5" />
-              <span>Arrêter l&apos;écoute</span>
-            </>
-          ) : (
-            <>
-              <Mic className="w-5 h-5 animate-bounce" />
-              <span>Activer l&apos;accordeur (Microphone)</span>
-            </>
-          )}
-        </button>
-
-        <span className="text-[11px] text-neutral-500 mt-2 font-mono">
-          {isListening
-            ? 'Écoute continue ultra-sensible active'
-            : 'Appuyez pour lancer la détection acoustique'}
-        </span>
-      </div>
     </div>
   );
 };

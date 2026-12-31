@@ -34,7 +34,7 @@ export const StringSelector: React.FC<StringSelectorProps> = ({
   }
 
   return (
-    <div className="w-full max-w-sm mx-auto px-2">
+    <div className="w-full max-w-sm md:max-w-md lg:max-w-lg mx-auto px-2">
       {/* Top selector bar with Auto button */}
       <div className="flex items-center justify-between px-2 mb-2">
         <span className="text-xs font-semibold text-neutral-300">

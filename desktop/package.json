@@ -38,12 +38,6 @@
           "arch": [
             "x64"
           ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
         }
       ]
     },
@@ -55,9 +49,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Accordia",
       "artifactName": "Accordia-Setup.${ext}"
-    },
-    "portable": {
-      "artifactName": "Accordia-Portable.${ext}"
     }
   }
 }

@@ -7,6 +7,7 @@ import {
   DriveBackupMetadata,
   DriveAuthError,
   signInWithGoogleDrive,
+  autoRestoreFromDriveOnLogin,
   signOutGoogleDrive,
   getDriveBackupMetadata,
   performFullBidirectionalDriveSync,
@@ -20,10 +21,13 @@ import { sessionRecorderDB } from '../utils/sessionRecorderStorage';
 import { OfflineSyncSnapshot, offlineSyncManager } from '../utils/offlineSyncManager';
 import {
   GithubReleaseUpdateInfo,
+  DesktopUpdateProgress,
   getCurrentInstalledVersionInfo,
   checkGithubReleaseUpdate,
   applyGithubOtaUpdate,
-  forceReloadWebApp
+  forceReloadWebApp,
+  resetToBuiltInApkBundle,
+  subscribeDesktopUpdateProgress
 } from '../utils/githubUpdater';
 import { 
   Settings, 
@@ -41,10 +45,7 @@ import {
   Trash2,
   AlertTriangle,
   Wifi,
-  WifiOff,
-  Smartphone,
-  Monitor,
-  ExternalLink
+  WifiOff
 } from 'lucide-react';
 
 interface SettingsSheetProps {
@@ -96,11 +97,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   // OTA Updater state
   const [installedVersion, setInstalledVersion] = useState<string>('1.0.0');
-  const [platformFlags, setPlatformFlags] = useState<{ isNativeAndroid: boolean; isWindowsDesktop: boolean }>({
+  const [platformFlags, setPlatformFlags] = useState<{
+    isNativeAndroid: boolean;
+    isWindowsDesktop: boolean;
+    isUsingOtaBundle: boolean;
+  }>({
     isNativeAndroid: false,
-    isWindowsDesktop: false
+    isWindowsDesktop: false,
+    isUsingOtaBundle: false
   });
   const [updateBusy, setUpdateBusy] = useState<boolean>(false);
+  const [updateProgress, setUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
   const [updateInfo, setUpdateInfo] = useState<GithubReleaseUpdateInfo | null>(initialAvailableUpdate);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -119,8 +126,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       setInstalledVersion(info.version);
       setPlatformFlags({
         isNativeAndroid: info.isNativeAndroid,
-        isWindowsDesktop: info.isWindowsDesktop
+        isWindowsDesktop: info.isWindowsDesktop,
+        isUsingOtaBundle: info.isUsingOtaBundle
       });
+    });
+
+    const unsubProgress = subscribeDesktopUpdateProgress((progress) => {
+      setUpdateProgress(progress);
     });
 
     if (googleUser && (hasDriveToken || getCachedDriveToken())) {
@@ -128,6 +140,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         .then((meta) => setDriveBackupMeta(meta))
         .catch(() => {});
     }
+
+    return unsubProgress;
   }, [isOpen, googleUser, hasDriveToken]);
 
   if (!isOpen) return null;
@@ -147,19 +161,27 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       const res = await signInWithGoogleDrive();
       onGoogleAuthUpdated?.(res.user, true);
 
-      // Check if an existing Drive backup is present and merge safely
-      const existingMeta = await getDriveBackupMetadata(res.accessToken);
-      if (existingMeta) {
-        setDriveBackupMeta(existingMeta);
+      setDriveStatusMsg(`Connecté (${res.user.email || 'Google'}). Recherche et restauration automatique...`);
+
+      // Automatically restore & non-destructively merge Drive backup upon sign-in
+      const autoRes = await autoRestoreFromDriveOnLogin(settings, currentInstrumentId, res.accessToken);
+      if (autoRes.restored && autoRes.result) {
+        if (autoRes.result.mergedPayload.settings) {
+          onUpdateSettings(autoRes.result.mergedPayload.settings);
+        }
+        if (autoRes.result.mergedPayload.currentInstrumentId && onSelectInstrumentId) {
+          onSelectInstrumentId(autoRes.result.mergedPayload.currentInstrumentId);
+        }
+        setDriveBackupMeta(autoRes.result.metadata);
         setDbStats(tunerDatabase.getStats());
         setDriveStatusMsg(
-          `Connecté (${res.user.email || 'Google'}). Sauvegarde Drive détectée : utilisez « Drive → Local », « Local → Drive », ou « Parcourir Drive » pour importer vos tabs/paroles.`
+          `Restauré automatiquement depuis Google Drive : ${autoRes.result.songsCount} tab(s), ${autoRes.result.recordingsCount} enregistrement(s) (${autoRes.result.downloadedTakesCount} audio), ${autoRes.result.instrumentsCount} accordage(s), ${autoRes.result.sessionsCount} session(s).`
         );
       } else {
         setDriveBackupMeta(null);
         setDbStats(tunerDatabase.getStats());
         setDriveStatusMsg(
-          `Connecté (${res.user.email || 'Google'}). Vous pouvez envoyer vos données vers Google Drive ou importer des tabs/paroles existants.`
+          `Connecté (${res.user.email || 'Google'}). Aucune sauvegarde privée trouvée pour le moment : utilisez « Local → Drive » pour créer votre première sauvegarde.`
         );
       }
     } catch (err: any) {
@@ -331,6 +353,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     setUpdateBusy(true);
     setUpdateError(null);
     setUpdateMessage(null);
+    setUpdateProgress(null);
     try {
       const info = await checkGithubReleaseUpdate();
       setUpdateInfo(info);
@@ -343,12 +366,30 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         }
         const refreshed = await getCurrentInstalledVersionInfo();
         setInstalledVersion(refreshed.version);
+        setPlatformFlags({
+          isNativeAndroid: refreshed.isNativeAndroid,
+          isWindowsDesktop: refreshed.isWindowsDesktop,
+          isUsingOtaBundle: refreshed.isUsingOtaBundle
+        });
       } else {
         setShowReleaseDownloads(false);
         setUpdateMessage(`Votre application (v${info.currentVersion}) est déjà à jour.`);
       }
     } catch (err: any) {
       setUpdateError(err?.message || 'Impossible de vérifier la mise à jour.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleResetOtaBundle = async () => {
+    setUpdateBusy(true);
+    setUpdateError(null);
+    try {
+      await resetToBuiltInApkBundle();
+      setUpdateMessage('Retour à la version intégrée effectué.');
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Impossible de réinitialiser la version.');
     } finally {
       setUpdateBusy(false);
     }
@@ -400,41 +441,42 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-neutral-900 border-t sm:border border-neutral-800 rounded-t-3xl sm:rounded-3xl w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
+    <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/75 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4">
+      <div className="studio-panel border-t sm:border border-neutral-800/90 rounded-t-3xl sm:rounded-3xl w-full max-w-xl lg:max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
         {/* Drag handle */}
-        <div className="sm:hidden pt-3 pb-1">
+        <div className="sm:hidden pt-2.5 pb-0.5">
           <div className="w-10 h-1 bg-neutral-700 rounded-full mx-auto" />
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-neutral-800">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 sm:py-3 border-b border-neutral-800/80">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
               <Settings className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-white truncate">
                 Paramètres, Compte &amp; Mises à jour
               </h2>
-              <p className="text-xs text-neutral-400 truncate">
-                Google Drive, mises à jour &amp; calibrage audio
+              <p className="text-[11px] text-neutral-400 truncate">
+                Google Drive (restauration auto), mises à jour directes &amp; calibrage audio
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="px-3 py-1.5 rounded-xl bg-neutral-800 text-xs font-semibold text-neutral-300 hover:text-white shrink-0"
+            className="px-3 py-1.5 rounded-xl bg-neutral-800/90 hover:bg-neutral-700 text-xs font-semibold text-neutral-200 hover:text-white shrink-0 transition-colors"
           >
             Fermer
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+        {/* Body — Compact 2-column layout on desktop */}
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 lg:p-5 space-y-3.5 lg:space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 lg:gap-4 items-start">
           {/* 1. COMPTE GOOGLE & SYNCHRONISATION DRIVE + HORS-LIGNE (SANS FIREBASE) */}
-          <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-sky-500/25 space-y-3">
+          <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-sky-500/25 space-y-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <Cloud className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
@@ -628,29 +670,40 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             )}
           </div>
 
-          {/* 2. MISE À JOUR DIRECTE (UN SEUL BOUTON, DÉPÔT MASQUÉ) */}
-          <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-purple-500/25 space-y-3">
+          {/* 2. MISE À JOUR DIRECTE (SANS RÉINSTALLATION SUR WINDOWS & ANDROID) */}
+          <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-purple-500/25 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <RefreshCw className="w-4 h-4 text-purple-400 shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-xs font-bold text-white uppercase font-mono tracking-wider truncate">
-                    Mise à jour de l&apos;application
+                    Mise à jour sans réinstaller
                   </h3>
                   <p className="text-[11px] text-neutral-400 truncate">
-                    Mise à jour directe sur mobile/tablette ou installeur Windows
+                    {platformFlags.isWindowsDesktop
+                      ? 'Application Windows : mise à jour directe intégrée'
+                      : platformFlags.isNativeAndroid
+                      ? 'Android : mise à jour OTA directe'
+                      : 'Vérifier la dernière version & téléchargements'}
                   </p>
                 </div>
               </div>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono shrink-0">
-                v{installedVersion}
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {platformFlags.isUsingOtaBundle && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                    OTA
+                  </span>
+                )}
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono">
+                  v{installedVersion}
+                </span>
+              </div>
             </div>
 
             <button
               onClick={handleSingleUpdateAction}
               disabled={updateBusy || !isOnline}
-              className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all min-h-[42px] disabled:opacity-50 ${
+              className={`w-full py-2 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all min-h-[40px] disabled:opacity-50 ${
                 updateInfo?.hasUpdate
                   ? 'bg-sky-500 hover:bg-sky-400 text-neutral-950 shadow-md'
                   : 'bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200'
@@ -663,18 +716,41 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               )}
               <span>
                 {updateBusy
-                  ? platformFlags.isNativeAndroid
-                    ? 'Téléchargement & installation...'
+                  ? platformFlags.isNativeAndroid || platformFlags.isWindowsDesktop
+                    ? updateProgress?.stage === 'extracting'
+                      ? 'Installation du paquet...'
+                      : updateProgress?.stage === 'downloading'
+                      ? `Téléchargement (${updateProgress.percent}%)...`
+                      : 'Vérification & installation...'
                     : 'Vérification en cours...'
                   : updateInfo?.hasUpdate
-                  ? platformFlags.isNativeAndroid
-                    ? `Installer la mise à jour v${updateInfo.latestVersion}`
-                    : platformFlags.isWindowsDesktop
-                    ? `Télécharger Accordia v${updateInfo.latestVersion}`
+                  ? platformFlags.isNativeAndroid || platformFlags.isWindowsDesktop
+                    ? `Installer v${updateInfo.latestVersion} sans réinstaller`
                     : `Voir la mise à jour v${updateInfo.latestVersion}`
                   : 'Vérifier les mises à jour'}
               </span>
             </button>
+
+            {updateBusy && updateProgress && (
+              <div className="space-y-1">
+                <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-purple-500 to-sky-400 transition-all duration-150"
+                    style={{ width: `${Math.max(5, updateProgress.percent)}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] font-mono text-neutral-400">
+                  <span>
+                    {updateProgress.stage === 'extracting'
+                      ? 'Extraction en cours...'
+                      : updateProgress.stage === 'done'
+                      ? 'Terminé'
+                      : 'Téléchargement du paquet...'}
+                  </span>
+                  <span>{updateProgress.percent}%</span>
+                </div>
+              </div>
+            )}
 
             {updateMessage && (
               <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs flex items-start gap-2 leading-snug">
@@ -689,6 +765,16 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             )}
 
+            {platformFlags.isUsingOtaBundle && (
+              <button
+                onClick={handleResetOtaBundle}
+                disabled={updateBusy}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-400 hover:text-neutral-200 text-[11px] font-medium transition-colors"
+              >
+                Revenir à la version intégrée d&apos;origine
+              </button>
+            )}
+
             {updateInfo?.hasUpdate && (showReleaseDownloads || !platformFlags.isNativeAndroid) && (
               <div className="p-2.5 rounded-xl bg-neutral-900/90 border border-neutral-800 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-neutral-300">
@@ -697,52 +783,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     <span className="text-neutral-500">
                       {new Date(updateInfo.publishedAt).toLocaleDateString('fr-FR')}
                     </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {updateInfo.apkUrl && (
-                    <a
-                      href={updateInfo.apkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
-                    >
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>APK Android</span>
-                    </a>
-                  )}
-                  {updateInfo.exeUrl && (
-                    <a
-                      href={updateInfo.exeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
-                    >
-                      <Monitor className="w-3.5 h-3.5 shrink-0" />
-                      <span>Windows Setup</span>
-                    </a>
-                  )}
-                  {updateInfo.portableExeUrl && (
-                    <a
-                      href={updateInfo.portableExeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span>Windows Portable</span>
-                    </a>
-                  )}
-                  {updateInfo.releaseHtmlUrl && (
-                    <a
-                      href={updateInfo.releaseHtmlUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      <span>Notes de version</span>
-                    </a>
                   )}
                 </div>
                 {!platformFlags.isNativeAndroid && !platformFlags.isWindowsDesktop && (
@@ -758,8 +798,11 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             )}
           </div>
+          </div>
 
-          {/* A4 Pitch Calibration */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 lg:gap-4 items-start pt-3 border-t border-neutral-800/80">
+          {/* A4 Pitch Calibration & Audio Preferences */}
+          <div className="space-y-3.5 p-3.5 rounded-2xl bg-neutral-950/60 border border-neutral-800/80">
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-semibold text-neutral-300">
@@ -920,8 +963,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             </div>
           </div>
 
+          </div>
+
           {/* DATABASE & SYSTEM OPTIMIZATION SECTION */}
-          <div className="pt-3 border-t border-neutral-800/80">
+          <div className="p-3.5 rounded-2xl bg-neutral-950/60 border border-neutral-800/80">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-emerald-400" />
@@ -996,6 +1041,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 <span>Restaurer une Sauvegarde JSON</span>
               </button>
             </div>
+          </div>
           </div>
         </div>
       </div>

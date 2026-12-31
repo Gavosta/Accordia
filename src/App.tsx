@@ -38,7 +38,13 @@ import { MetronomeSheet } from './components/MetronomeSheet';
 import { ScaleLibrarySheet } from './components/ScaleLibrarySheet';
 import { UltimateChordChartSheet } from './components/UltimateChordChartSheet';
 import { SongTabsSheet } from './components/SongTabsSheet';
-import { initGoogleAuth, GoogleUserProfile } from './utils/googleDriveSync';
+import {
+  initGoogleAuth,
+  GoogleUserProfile,
+  signInWithGoogleDrive,
+  autoRestoreFromDriveOnLogin,
+  DataRestoredEventDetail
+} from './utils/googleDriveSync';
 import { checkGithubReleaseUpdate, getConfiguredGithubRepo, GithubReleaseUpdateInfo } from './utils/githubUpdater';
 import { offlineSyncManager, OfflineSyncSnapshot } from './utils/offlineSyncManager';
 
@@ -79,6 +85,8 @@ export default function App() {
   // Google Account, Offline Sync & GitHub OTA Update state
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [hasDriveToken, setHasDriveToken] = useState<boolean>(false);
+  const [isGoogleSyncing, setIsGoogleSyncing] = useState<boolean>(false);
+  const [driveRestoreNotice, setDriveRestoreNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const [availableGithubUpdate, setAvailableGithubUpdate] = useState<GithubReleaseUpdateInfo | null>(null);
   const [offlineSync, setOfflineSync] = useState<OfflineSyncSnapshot>(() =>
     offlineSyncManager.getSnapshot()
@@ -637,7 +645,7 @@ export default function App() {
     };
   }, []);
 
-  // Initialize Google Auth & quiet startup GitHub Release check
+  // Initialize Google Auth, listen for Drive restores, & quiet startup GitHub Release check
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
       (profile, tokenReady) => {
@@ -649,6 +657,35 @@ export default function App() {
         setHasDriveToken(false);
       }
     );
+
+    const handleDataRestored = (e: Event) => {
+      const detail = (e as CustomEvent<DataRestoredEventDetail>).detail;
+      if (!detail) return;
+      if (detail.settings) {
+        setSettings((prev) => {
+          const merged = { ...prev, ...detail.settings };
+          try {
+            localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // Ignore
+          }
+          return merged;
+        });
+      }
+      if (detail.currentInstrumentId) {
+        const found = getAllInstruments().find((i) => i.id === detail.currentInstrumentId);
+        if (found) {
+          setCurrentInstrument(found);
+          try {
+            localStorage.setItem(INSTRUMENT_STORAGE_KEY, found.id);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    };
+
+    window.addEventListener('accordia:data-restored', handleDataRestored);
 
     if (getConfiguredGithubRepo()) {
       checkGithubReleaseUpdate()
@@ -662,8 +699,52 @@ export default function App() {
         });
     }
 
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      window.removeEventListener('accordia:data-restored', handleDataRestored);
+    };
   }, []);
+
+  // Quick Google Drive connect & automatic restore from top header
+  const handleQuickGoogleConnect = async () => {
+    if (googleUser && hasDriveToken) {
+      setIsSettingsOpen(true);
+      return;
+    }
+    setIsGoogleSyncing(true);
+    setDriveRestoreNotice(null);
+    try {
+      const res = await signInWithGoogleDrive();
+      setGoogleUser(res.user);
+      setHasDriveToken(true);
+      setDriveRestoreNotice({
+        type: 'info',
+        message: 'Connecté à Google Drive. Restauration automatique des données...'
+      });
+
+      const autoRes = await autoRestoreFromDriveOnLogin(settings, currentInstrument.id, res.accessToken);
+      if (autoRes.restored && autoRes.result) {
+        setDriveRestoreNotice({
+          type: 'success',
+          message: `Restauré automatiquement : ${autoRes.result.songsCount} tab(s), ${autoRes.result.recordingsCount} enregistrement(s), ${autoRes.result.instrumentsCount} accordage(s).`
+        });
+      } else {
+        setDriveRestoreNotice({
+          type: 'info',
+          message: `Connecté (${res.user.email || 'Google'}). Aucune sauvegarde Drive existante trouvée.`
+        });
+      }
+      window.setTimeout(() => setDriveRestoreNotice(null), 6000);
+    } catch (err: any) {
+      setDriveRestoreNotice({
+        type: 'error',
+        message: err?.message || 'Connexion Google Drive annulée ou échouée.'
+      });
+      window.setTimeout(() => setDriveRestoreNotice(null), 6000);
+    } finally {
+      setIsGoogleSyncing(false);
+    }
+  };
 
   // Simulator helper
   const handleSimulateSound = () => {
@@ -707,18 +788,27 @@ export default function App() {
     }, 1100);
   };
 
-  // Route bottom tab clicks
+  // Route bottom tab clicks — seamlessly switch between main tabs while keeping BottomTabBar always visible
   const handleTabChange = (tab: TabId) => {
     setActiveTab(tab);
-    if (tab === 'chords') {
-      setIsChordLibraryOpen(true);
-    } else if (tab === 'chordChart' || tab === 'scales') {
-      setIsUltimateChartOpen(true);
-    } else if (tab === 'songTabs') {
-      setIsSongTabsOpen(true);
-    } else if (tab === 'recorder') {
-      setIsLiveSessionRecorderOpen(true);
-    } else if (tab === 'instruments') {
+
+    const isMainTab =
+      tab === 'tuner' ||
+      tab === 'chords' ||
+      tab === 'chordChart' ||
+      tab === 'scales' ||
+      tab === 'songTabs' ||
+      tab === 'recorder';
+
+    if (isMainTab) {
+      setIsChordLibraryOpen(tab === 'chords');
+      setIsUltimateChartOpen(tab === 'chordChart' || tab === 'scales');
+      setIsSongTabsOpen(tab === 'songTabs');
+      setIsLiveSessionRecorderOpen(tab === 'recorder');
+      return;
+    }
+
+    if (tab === 'instruments') {
       setIsInstrumentSheetOpen(true);
     } else if (tab === 'journal') {
       setIsJournalSheetOpen(true);
@@ -730,7 +820,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col font-sans antialiased overflow-x-hidden">
+    <div className="min-h-dvh text-neutral-100 flex flex-col font-sans antialiased overflow-x-hidden">
       {/* Main Tuner Stage */}
       <main className="flex-1 flex flex-col">
         <TunerDisplay
@@ -763,6 +853,11 @@ export default function App() {
           selectedCapoFret={selectedCapoFret}
           mediaStream={engineRef.current ? engineRef.current.getMediaStream() : null}
           googleUser={googleUser}
+          hasDriveToken={hasDriveToken}
+          isGoogleSyncing={isGoogleSyncing}
+          onQuickGoogleConnect={handleQuickGoogleConnect}
+          driveRestoreNotice={driveRestoreNotice}
+          onDismissDriveNotice={() => setDriveRestoreNotice(null)}
           hasUpdateAvailable={Boolean(availableGithubUpdate?.hasUpdate)}
           offlineSync={offlineSync}
         />

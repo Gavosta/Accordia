@@ -1,18 +1,65 @@
 @import "tailwindcss";
 
 @layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent;
     user-select: none;
     -webkit-user-select: none;
-    background-color: #0a0a0c;
+    background-color: #070709;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(16, 185, 129, 0.08), transparent 60%),
+      radial-gradient(ellipse 60% 45% at 95% 100%, rgba(14, 165, 233, 0.05), transparent 55%),
+      radial-gradient(ellipse 50% 40% at 5% 85%, rgba(245, 158, 11, 0.04), transparent 55%);
+    background-attachment: fixed;
   }
-  
+
   .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
+
+  /* Refined thin scrollbars for desktop / Windows */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(115, 115, 115, 0.35);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(163, 163, 163, 0.55);
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom studio surface utilities */
+.studio-panel {
+  background: linear-gradient(180deg, rgba(20, 20, 24, 0.92) 0%, rgba(12, 12, 15, 0.96) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.05),
+    0 20px 50px -24px rgba(0, 0, 0, 0.85);
 }
 
 /* Custom styling for audio visualizer, gauge, and smooth transitions */
@@ -33,13 +80,13 @@
 
 /* Safe area insets for mobile edge-to-edge screens (clock, Wi-Fi, carrier protection) */
 .pb-safe {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0.75rem));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0.5rem));
 }
 .pt-safe {
-  padding-top: max(0.5rem, env(safe-area-inset-top, 0.5rem));
+  padding-top: max(0.35rem, env(safe-area-inset-top, 0.35rem));
 }
 .pt-safe-header {
-  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+  padding-top: max(0.35rem, env(safe-area-inset-top, 0px));
 }
 
 /* Official Google Sign-In Material Button */
@@ -58,7 +105,7 @@
   font-family: 'Plus Jakarta Sans', Roboto, arial, sans-serif;
   font-size: 13px;
   font-weight: 600;
-  height: 42px;
+  height: 40px;
   letter-spacing: 0.2px;
   outline: none;
   overflow: hidden;

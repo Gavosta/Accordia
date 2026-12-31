@@ -50,7 +50,7 @@ export const KeyConversionSheet: React.FC<KeyConversionSheetProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-neutral-900 border-t sm:border border-neutral-800 rounded-t-3xl sm:rounded-3xl w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
+      <div className="studio-panel border-t sm:border border-neutral-800/90 rounded-t-3xl sm:rounded-3xl w-full max-w-xl lg:max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden pb-safe">
         {/* Drag handle */}
         <div className="sm:hidden pt-3 pb-1">
           <div className="w-10 h-1 bg-neutral-700 rounded-full mx-auto" />

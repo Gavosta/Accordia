@@ -18,16 +18,49 @@ interface GithubOtaPluginInterface {
 
 const GithubOta = registerPlugin<GithubOtaPluginInterface>('GithubOta');
 
+export interface DesktopUpdateProgress {
+  stage: 'downloading' | 'extracting' | 'done';
+  percent: number;
+}
+
 interface AccordiaDesktopBridge {
   isDesktop?: boolean;
   platform?: string;
   openExternal?: (url: string) => Promise<boolean>;
+  getDesktopInfo?: () => Promise<{
+    isDesktop: boolean;
+    platform: string;
+    appVersion: string;
+    activeVersion: string;
+    isUsingOtaBundle: boolean;
+  }>;
+  installWebBundle?: (options: { url: string; version: string }) => Promise<{
+    success: boolean;
+    version: string;
+    bundlePath: string;
+  }>;
+  resetToBuiltInBundle?: () => Promise<{ success: boolean }>;
+  reloadApp?: () => Promise<boolean>;
+  toggleMaximize?: () => Promise<boolean>;
+  onUpdateProgress?: (cb: (payload: DesktopUpdateProgress) => void) => () => void;
 }
 
 function getDesktopBridge(): AccordiaDesktopBridge | null {
   if (typeof window === 'undefined') return null;
   const bridge = (window as unknown as { accordiaDesktop?: AccordiaDesktopBridge }).accordiaDesktop;
   return bridge?.isDesktop ? bridge : null;
+}
+
+export function isRunningInWindowsDesktop(): boolean {
+  return Boolean(getDesktopBridge());
+}
+
+export function subscribeDesktopUpdateProgress(
+  callback: (progress: DesktopUpdateProgress) => void
+): () => void {
+  const desktop = getDesktopBridge();
+  if (!desktop?.onUpdateProgress) return () => {};
+  return desktop.onUpdateProgress(callback);
 }
 
 export interface GithubReleaseUpdateInfo {
@@ -110,7 +143,7 @@ export async function getCurrentInstalledVersionInfo(): Promise<{
   const buildVersion =
     sanitizeVersion(import.meta.env.VITE_APP_VERSION as string | undefined) || DEFAULT_APP_VERSION;
   const isNative = Capacitor.isNativePlatform();
-  const isWindowsDesktop = Boolean(getDesktopBridge());
+  const desktop = getDesktopBridge();
 
   if (isNative && Capacitor.isPluginAvailable('GithubOta')) {
     try {
@@ -131,10 +164,29 @@ export async function getCurrentInstalledVersionInfo(): Promise<{
     }
   }
 
+  if (desktop?.getDesktopInfo) {
+    try {
+      const info = await desktop.getDesktopInfo();
+      return {
+        version: sanitizeVersion(info.activeVersion) || buildVersion,
+        isNativeAndroid: false,
+        isWindowsDesktop: true,
+        isUsingOtaBundle: Boolean(info.isUsingOtaBundle)
+      };
+    } catch {
+      return {
+        version: buildVersion,
+        isNativeAndroid: false,
+        isWindowsDesktop: true,
+        isUsingOtaBundle: false
+      };
+    }
+  }
+
   return {
     version: buildVersion,
     isNativeAndroid: false,
-    isWindowsDesktop,
+    isWindowsDesktop: Boolean(desktop),
     isUsingOtaBundle: false
   };
 }
@@ -244,6 +296,12 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseUpdateInf
  * Clear browser Cache Storage and unregister service workers before reloading web app
  */
 export async function forceReloadWebApp(): Promise<void> {
+  const desktop = getDesktopBridge();
+  if (desktop?.reloadApp) {
+    await desktop.reloadApp();
+    return;
+  }
+
   if (typeof window !== 'undefined') {
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
@@ -258,8 +316,8 @@ export async function forceReloadWebApp(): Promise<void> {
 }
 
 /**
- * Apply Over-The-Air update inside the installed Android app, launch Windows installer download,
- * or reveal direct downloads in browser/web mode without causing a reload loop.
+ * Apply Over-The-Air update inside the installed Android app OR Windows Desktop app
+ * without requiring manual reinstallation.
  */
 export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promise<UpdateApplyResult> {
   if (Capacitor.isNativePlatform()) {
@@ -283,16 +341,37 @@ export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promi
   }
 
   const desktop = getDesktopBridge();
-  if (desktop?.openExternal && (info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl)) {
-    await desktop.openExternal(info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl);
-    return {
-      status: 'desktop-download',
-      message: `Téléchargement de la version Windows v${info.latestVersion} lancé dans votre navigateur !`
-    };
+  if (desktop) {
+    // Primary path: zero-reinstall OTA web bundle update directly inside Windows app
+    if (desktop.installWebBundle && info.bundleUrl) {
+      const result = await desktop.installWebBundle({
+        url: info.bundleUrl,
+        version: info.latestVersion
+      });
+      if (result.success) {
+        if (desktop.reloadApp) {
+          window.setTimeout(() => {
+            desktop.reloadApp?.().catch(() => window.location.reload());
+          }, 900);
+        }
+        return {
+          status: 'ota-applied',
+          message: `Mise à jour v${result.version} appliquée sans réinstallation ! Rechargement en cours...`
+        };
+      }
+    }
+
+    // Fallback: open Windows installer if no OTA bundle is attached to the release
+    if (desktop.openExternal && (info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl)) {
+      await desktop.openExternal(info.exeUrl || info.portableExeUrl || info.releaseHtmlUrl);
+      return {
+        status: 'desktop-download',
+        message: `Téléchargement de l'installeur Windows v${info.latestVersion} lancé dans votre navigateur.`
+      };
+    }
   }
 
-  // Web / browser / PWA mode: do NOT trigger an infinite reload loop back to the same version.
-  // Instead, clear stale caches if any and let SettingsSheet display the direct APK/EXE download links.
+  // Web / browser / PWA mode: clear stale caches and surface direct download buttons
   if (typeof window !== 'undefined' && 'caches' in window) {
     const keys = await caches.keys().catch(() => []);
     await Promise.all(keys.map(k => caches.delete(k).catch(() => false)));
@@ -300,12 +379,17 @@ export async function applyGithubOtaUpdate(info: GithubReleaseUpdateInfo): Promi
 
   return {
     status: 'web-downloads',
-    message: `Version v${info.latestVersion} disponible : sur le web, la mise à jour native ne s'installe pas automatiquement. Utilisez les boutons ci-dessous pour télécharger l'APK Android, l'installeur Windows ou recharger le cache web.`
+    message: `Version v${info.latestVersion} disponible ! Téléchargez l'application Windows (.exe) ou Android (.apk) ci-dessous, ou rechargez le cache web.`
   };
 }
 
 export async function resetToBuiltInApkBundle(): Promise<void> {
   if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('GithubOta')) {
     await GithubOta.resetToBuiltInBundle();
+    return;
+  }
+  const desktop = getDesktopBridge();
+  if (desktop?.resetToBuiltInBundle) {
+    await desktop.resetToBuiltInBundle();
   }
 }

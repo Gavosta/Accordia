@@ -172,7 +172,7 @@ export const NeedleGauge: React.FC<NeedleGaugeProps> = ({
   const ticks = [-50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50];
 
   return (
-    <div className="relative w-full max-w-sm mx-auto flex flex-col items-center select-none">
+    <div className="relative w-full max-w-sm md:max-w-md lg:max-w-lg mx-auto flex flex-col items-center select-none">
       {/* Live Left / Center / Right Direction Cues above the Gauge */}
       <div className="w-full flex items-center justify-between px-3 mb-1 text-[10px] font-mono font-bold tracking-wide">
         <span
