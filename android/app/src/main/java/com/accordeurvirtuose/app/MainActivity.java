@@ -33,9 +33,16 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQUEST_AUDIO_PERMISSION = 1001;
+    private static final Pattern REGIONAL_GOOGLE_DOMAIN = Pattern.compile(
+        "^(?:[a-z0-9-]+\\.)*google\\.(?:[a-z]{2,3}|(?:co|com)\\.[a-z]{2})$"
+    );
+    private static final Pattern REGIONAL_YOUTUBE_DOMAIN = Pattern.compile(
+        "^(?:[a-z0-9-]+\\.)*youtube\\.(?:[a-z]{2,3}|(?:co|com)\\.[a-z]{2})$"
+    );
     private Dialog oauthPopupDialog;
     private WebView oauthPopupWebView;
 
@@ -104,23 +111,31 @@ public class MainActivity extends BridgeActivity {
         return lower.equals("localhost")
             || lower.equals("127.0.0.1")
             || lower.endsWith(".firebaseapp.com")
+            || lower.equals("firebaseapp.com")
+            || lower.endsWith(".web.app")
+            || lower.endsWith(".googleapis.com")
             || lower.equals("accounts.google.com")
             || lower.equals("accounts.youtube.com")
+            || lower.endsWith(".youtube.com")
             || lower.equals("apis.google.com")
             || lower.equals("oauth2.googleapis.com")
             || lower.equals("myaccount.google.com")
             || lower.endsWith(".googleusercontent.com")
             || lower.endsWith(".gstatic.com")
-            || lower.endsWith(".google.com");
+            || lower.equals("google.com")
+            || lower.endsWith(".google.com")
+            || REGIONAL_GOOGLE_DOMAIN.matcher(lower).matches()
+            || REGIONAL_YOUTUBE_DOMAIN.matcher(lower).matches();
     }
 
     private String sanitizeOAuthUserAgent(String rawUa) {
         if (rawUa == null) return "";
-        return rawUa
+        String cleaned = rawUa
             .replaceAll(";\\s*wv\\b", "")
             .replaceAll("\\s*Version/\\d+(?:\\.\\d+)*", "")
             .replaceAll("\\s{2,}", " ")
             .trim();
+        return cleaned.isEmpty() ? rawUa : cleaned;
     }
 
     private void openInExternalBrowser(Uri uri) {
@@ -136,6 +151,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dismissOAuthPopup() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {
+            // Ignore flush errors
+        }
         if (oauthPopupWebView != null) {
             try {
                 oauthPopupWebView.stopLoading();
@@ -193,6 +213,7 @@ public class MainActivity extends BridgeActivity {
                 WebSettings popupSettings = popupWebView.getSettings();
                 popupSettings.setJavaScriptEnabled(true);
                 popupSettings.setDomStorageEnabled(true);
+                popupSettings.setDatabaseEnabled(true);
                 popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
                 popupSettings.setSupportMultipleWindows(false);
                 popupSettings.setAllowFileAccess(false);
@@ -200,6 +221,7 @@ public class MainActivity extends BridgeActivity {
                 popupSettings.setUserAgentString(
                     sanitizeOAuthUserAgent(popupSettings.getUserAgentString())
                 );
+                CookieManager.getInstance().setAcceptCookie(true);
                 CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
 
                 LinearLayout root = new LinearLayout(MainActivity.this);
@@ -287,7 +309,9 @@ public class MainActivity extends BridgeActivity {
                         Uri uri = request.getUrl();
                         if (uri == null) return false;
                         String scheme = uri.getScheme();
-                        if ("about".equalsIgnoreCase(scheme)) {
+                        if ("about".equalsIgnoreCase(scheme)
+                            || "data".equalsIgnoreCase(scheme)
+                            || "blob".equalsIgnoreCase(scheme)) {
                             return false;
                         }
                         if (isOAuthUrl(uri)) {
@@ -298,6 +322,16 @@ public class MainActivity extends BridgeActivity {
                             dismissOAuthPopup();
                         }
                         return true;
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView wv, String url) {
+                        super.onPageFinished(wv, url);
+                        try {
+                            CookieManager.getInstance().flush();
+                        } catch (Exception ignored) {
+                            // Ignore flush errors
+                        }
                     }
                 });
 
