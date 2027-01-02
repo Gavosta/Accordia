@@ -4,7 +4,8 @@ import {
   SongLine, 
   parseSongText, 
   transposeSongText, 
-  transposeChord 
+  transposeChord,
+  extractYouTubeVideoId
 } from '../utils/songTabsParser';
 import { tunerDatabase } from '../utils/tunerDatabase';
 import { 
@@ -24,8 +25,14 @@ import { NOTE_NAMES } from '../utils/temperaments';
 import { NoteName, TunerSettings } from '../types/tuner';
 import { PdfTabConverterModal } from './PdfTabConverterModal';
 import { PdfChordDiagramMini } from './PdfChordDiagramMini';
+import {
+  AlignedChordsAboveLyrics,
+  AlignedChordLine,
+  InlineBracketedChordLine,
+  isChordsLegendHeader
+} from './AlignedChordSheetLine';
 import { extractChordsFromText, guessSongKey, DetectedChordInfo } from '../utils/pdfTabExtractor';
-import { GoogleUserProfile } from '../utils/googleDriveSync';
+import { GoogleUserProfile, uploadVideoFileToDriveFolder } from '../utils/googleDriveSync';
 import { GoogleDriveBrowserModal, DriveBrowserMode } from './GoogleDriveBrowserModal';
 import { 
   X, 
@@ -58,7 +65,10 @@ import {
   FolderGit2,
   FileCheck,
   SlidersHorizontal,
-  Cloud
+  Cloud,
+  Video,
+  ExternalLink,
+  Link2
 } from 'lucide-react';
 import { 
   groupSongs, 
@@ -183,6 +193,13 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
   const [formRawText, setFormRawText] = useState('');
   const [formVersionType, setFormVersionType] = useState<string>('Accords & Paroles');
   const [formCustomVersion, setFormCustomVersion] = useState<string>('');
+  const [formYoutubeUrl, setFormYoutubeUrl] = useState('');
+  const [formDriveVideoFileId, setFormDriveVideoFileId] = useState<string | undefined>(undefined);
+  const [formDriveVideoFileName, setFormDriveVideoFileName] = useState<string | undefined>(undefined);
+  const [formDriveVideoWebViewLink, setFormDriveVideoWebViewLink] = useState<string | undefined>(undefined);
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [videoUploadError, setVideoUploadError] = useState<string | null>(null);
+  const [showVideoPlayer, setShowVideoPlayer] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -386,6 +403,11 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
     setFormRawText('');
     setFormVersionType('Accords & Paroles');
     setFormCustomVersion('');
+    setFormYoutubeUrl('');
+    setFormDriveVideoFileId(undefined);
+    setFormDriveVideoFileName(undefined);
+    setFormDriveVideoWebViewLink(undefined);
+    setVideoUploadError(null);
     setIsModalOpen(true);
   };
 
@@ -399,6 +421,11 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
     setFormKey(activeSong.key || '');
     setFormCapo(activeSong.capo || 0);
     setFormRawText(activeSong.rawText);
+    setFormYoutubeUrl(activeSong.youtubeUrl || '');
+    setFormDriveVideoFileId(activeSong.driveVideoFileId);
+    setFormDriveVideoFileName(activeSong.driveVideoFileName);
+    setFormDriveVideoWebViewLink(activeSong.driveVideoWebViewLink);
+    setVideoUploadError(null);
     const existingType = activeSong.versionType || detectVersionType(activeSong.title);
     const isStandardPreset = COMMON_VERSION_PRESETS.some(p => p.id === existingType);
     if (isStandardPreset) {
@@ -421,6 +448,11 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
     setFormCapo(parentSong.capo || 0);
     setFormVersionType(defaultType);
     setFormCustomVersion('');
+    setFormYoutubeUrl(parentSong.youtubeUrl || '');
+    setFormDriveVideoFileId(parentSong.driveVideoFileId);
+    setFormDriveVideoFileName(parentSong.driveVideoFileName);
+    setFormDriveVideoWebViewLink(parentSong.driveVideoWebViewLink);
+    setVideoUploadError(null);
     const sampleTab = defaultType === 'Solo' 
       ? `[Solo]\n# Solo de guitare pour ${parentSong.title}\n\ne|-------------------------------------------------|\nB|---12b14--12--10---------------------------------|\nG|------------------11--9--------------------------|\nD|-------------------------12--9-------------------|\nA|--------------------------------12--10-----------|\nE|-------------------------------------------------|`
       : defaultType === 'Intro'
@@ -428,6 +460,26 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       : `[${defaultType}]\n# Tablature / ${defaultType}\n\n`;
     setFormRawText(sampleTab);
     setIsModalOpen(true);
+  };
+
+  // Upload a user-owned local video file directly to the visible "Accordia" folder on Google Drive
+  const handleUploadLocalVideoToDrive = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setVideoUploadError(null);
+    setIsUploadingVideo(true);
+    try {
+      const uploaded = await uploadVideoFileToDriveFolder(file, formTitle.trim() || undefined);
+      setFormDriveVideoFileId(uploaded.id);
+      setFormDriveVideoFileName(uploaded.name);
+      setFormDriveVideoWebViewLink(uploaded.webViewLink);
+      triggerToast(`Vidéo « ${uploaded.name} » sauvegardée dans votre dossier Google Drive « ${uploaded.folderName} » !`, 'success');
+    } catch (err: unknown) {
+      setVideoUploadError((err as Error)?.message || "Impossible d'envoyer la vidéo vers Google Drive.");
+    } finally {
+      setIsUploadingVideo(false);
+    }
   };
 
   // Save song to IndexedDB and state
@@ -449,7 +501,11 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       scrollSpeed,
       isCustom: true,
       versionType: effectiveVersion,
-      groupKey: computeSongGroupKey(formTitle, formArtist)
+      groupKey: computeSongGroupKey(formTitle, formArtist),
+      youtubeUrl: formYoutubeUrl.trim() || undefined,
+      driveVideoFileId: formDriveVideoFileId,
+      driveVideoFileName: formDriveVideoFileName,
+      driveVideoWebViewLink: formDriveVideoWebViewLink
     };
 
     try {
@@ -489,6 +545,10 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
       capo: activeSong.capo,
       rawText: activeSong.rawText,
       scrollSpeed: activeSong.scrollSpeed || 2,
+      youtubeUrl: activeSong.youtubeUrl,
+      driveVideoFileId: activeSong.driveVideoFileId,
+      driveVideoFileName: activeSong.driveVideoFileName,
+      driveVideoWebViewLink: activeSong.driveVideoWebViewLink,
       isCustom: true
     });
 
@@ -1198,7 +1258,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto p-4 sm:p-8 scrollbar-thin select-text"
       >
-        <div className={`max-w-5xl mx-auto space-y-2 font-mono leading-relaxed ${
+        <div className={`max-w-5xl mx-auto space-y-0.5 font-mono leading-snug ${
           fontSize === 'sm' ? 'text-sm' : fontSize === 'lg' ? 'text-lg' : 'text-base'
         }`}>
           {/* Visual section for recently imported tabs */}
@@ -1384,7 +1444,50 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                   Capo : Frette {activeSong.capo}
                 </span>
               ) : null}
+              {activeSong.youtubeUrl && extractYouTubeVideoId(activeSong.youtubeUrl) && (
+                <button
+                  type="button"
+                  onClick={() => setShowVideoPlayer(prev => !prev)}
+                  className={`text-xs px-2.5 py-0.5 rounded-lg border flex items-center gap-1.5 font-sans font-semibold transition-all cursor-pointer ${
+                    showVideoPlayer
+                      ? 'bg-rose-500/25 border-rose-500/50 text-rose-200'
+                      : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                  }`}
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>{showVideoPlayer ? 'Masquer la vidéo' : 'Vidéo YouTube'}</span>
+                </button>
+              )}
+              {activeSong.driveVideoWebViewLink && (
+                <a
+                  href={activeSong.driveVideoWebViewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs px-2.5 py-0.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 flex items-center gap-1.5 font-sans font-semibold transition-all"
+                  title={activeSong.driveVideoFileName || 'Ouvrir la vidéo sur Google Drive'}
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Vidéo Drive</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
+
+            {showVideoPlayer && activeSong.youtubeUrl && (() => {
+              const vidId = extractYouTubeVideoId(activeSong.youtubeUrl);
+              if (!vidId) return null;
+              return (
+                <div className="mt-3 rounded-2xl overflow-hidden border border-rose-500/30 bg-black aspect-video max-w-2xl shadow-lg">
+                  <iframe
+                    src={`https://www.youtube-nocookie.com/embed/${vidId}`}
+                    title={`YouTube - ${activeSong.title}`}
+                    className="w-full h-full border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
+                </div>
+              );
+            })()}
 
             <div className="text-xs font-sans text-neutral-500 mt-2 flex items-center gap-1.5">
               <Volume2 className="w-3.5 h-3.5 text-sky-400" />
@@ -1597,7 +1700,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
 
           {/* Lines */}
           {displayViewMode === 'fullText' ? (
-            <div className="p-4 sm:p-6 rounded-2xl bg-[#0e0e11] border border-neutral-800 font-mono text-xs sm:text-sm leading-relaxed whitespace-pre overflow-x-auto select-text shadow-inner divide-y divide-neutral-900/50">
+            <div className="p-4 sm:p-6 rounded-2xl bg-[#0e0e11] border border-neutral-800 font-mono text-xs sm:text-sm leading-snug whitespace-pre overflow-x-auto select-text shadow-inner">
               {transposedText.split('\n').map((rawLine, idx) => {
                 const trimmed = rawLine.trim();
                 const isTab = trimmed.includes('---') || trimmed.includes('|--') || /^[eEaAdDgGbB]\|/.test(trimmed);
@@ -1607,7 +1710,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                 return (
                   <div 
                     key={idx} 
-                    className={`py-0.5 ${
+                    className={
                       isHeader 
                         ? 'text-amber-400 font-bold' 
                         : isChord 
@@ -1615,7 +1718,7 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                         : isTab 
                         ? 'text-amber-300 font-semibold' 
                         : 'text-neutral-200'
-                    }`}
+                    }
                   >
                     {rawLine || ' '}
                   </div>
@@ -1625,12 +1728,12 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
           ) : (
             parsedLines.map((line, lIdx) => {
               if (line.type === 'empty') {
-                return <div key={lIdx} className="h-3 sm:h-4" />;
+                return <div key={lIdx} className="h-3" />;
               }
 
               if (line.type === 'section-header') {
                 return (
-                  <div key={lIdx} className="pt-4 pb-1">
+                  <div key={lIdx} className="pt-3 pb-1">
                     <span className="text-xs font-sans font-black uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/30 inline-flex items-center gap-1.5 shadow-sm">
                       <Music className="w-3 h-3 text-amber-400" />
                       <span>{line.content}</span>
@@ -1658,99 +1761,54 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                 );
               }
 
-              // CHORDS DIRECTLY ABOVE LYRICS
+              // CHORDS DIRECTLY ABOVE LYRICS (exact monospace column alignment matching PDF)
               if (line.type === 'chords-above-lyrics') {
                 return (
-                  <div key={lIdx} className="my-2.5 space-y-1">
-                    {/* Interactive Clickable Chords Line */}
-                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pt-1 pb-0.5">
-                      {line.chords && line.chords.length > 0 ? (
-                        line.chords.map((c, cIdx) => (
-                          <button
-                            key={cIdx}
-                            onClick={() => handlePlayChord(c.chord)}
-                            className="text-xs sm:text-sm font-bold font-mono text-sky-300 bg-sky-500/15 hover:bg-sky-500/30 active:scale-95 px-2 py-0.5 rounded-lg border border-sky-500/35 transition-all cursor-pointer shadow-sm flex items-center gap-1"
-                            title={`Écouter ${c.chord} à la guitare`}
-                          >
-                            <span>{c.chord}</span>
-                            <Volume2 className="w-3 h-3 text-sky-400/60" />
-                          </button>
-                        ))
-                      ) : (
-                        <div className="text-xs font-mono font-bold text-sky-400 whitespace-pre">
-                          {line.chordLine}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Lyrics Line Below */}
-                    <div className="text-neutral-100 font-mono text-base sm:text-lg leading-relaxed select-text font-medium">
-                      {line.lyricLine}
-                    </div>
-                  </div>
+                  <AlignedChordsAboveLyrics
+                    key={lIdx}
+                    chords={line.chords}
+                    chordLine={line.chordLine}
+                    lyricLine={line.lyricLine}
+                    onPlayChord={handlePlayChord}
+                  />
                 );
               }
 
-              // STANDALONE CHORDS LINE (Intro, Outro, Progression)
+              // STANDALONE CHORDS LINE (visual chord diagrams directly under CHORDS header, otherwise aligned monospace line)
               if (line.type === 'chord-line') {
+                let prevNonEmpty: SongLine | null = null;
+                for (let k = lIdx - 1; k >= 0; k--) {
+                  if (parsedLines[k].type !== 'empty') {
+                    prevNonEmpty = parsedLines[k];
+                    break;
+                  }
+                }
+                const showDiagrams = isChordsLegendHeader(prevNonEmpty);
                 return (
-                  <div key={lIdx} className="my-2 p-2 sm:p-2.5 rounded-xl bg-sky-950/20 border border-sky-500/30 flex flex-wrap items-center gap-1.5 sm:gap-2">
-                    <span className="text-[10px] font-mono uppercase text-sky-400/80 font-bold mr-1">
-                      Accords :
-                    </span>
-                    {line.chords && line.chords.length > 0 ? (
-                      line.chords.map((c, cIdx) => (
-                        <button
-                          key={cIdx}
-                          onClick={() => handlePlayChord(c.chord)}
-                          className="text-xs sm:text-sm font-bold font-mono text-sky-300 bg-sky-500/20 hover:bg-sky-500/35 active:scale-95 px-2.5 py-0.5 rounded-lg border border-sky-500/40 transition-all cursor-pointer shadow-sm flex items-center gap-1"
-                          title={`Écouter ${c.chord} à la guitare`}
-                        >
-                          <span>{c.chord}</span>
-                          <Volume2 className="w-3 h-3 text-sky-400/70" />
-                        </button>
-                      ))
-                    ) : (
-                      <span className="text-xs font-mono font-bold text-sky-400 whitespace-pre">
-                        {line.chordLine}
-                      </span>
-                    )}
-                  </div>
+                  <AlignedChordLine
+                    key={lIdx}
+                    chords={line.chords}
+                    chordLine={line.chordLine}
+                    onPlayChord={handlePlayChord}
+                    showDiagrams={showDiagrams}
+                  />
                 );
               }
 
               // INLINE BRACKETED CHORDS AND LYRICS
               if (line.type === 'chords-and-lyrics') {
                 return (
-                  <div key={lIdx} className="flex flex-wrap items-end gap-x-2 gap-y-1.5 my-1.5">
-                    {line.items?.map((item, iIdx) => (
-                      <div key={iIdx} className="inline-flex flex-col items-start leading-none">
-                        {/* Clickable Chord Badge */}
-                        {item.chord ? (
-                          <button
-                            onClick={() => handlePlayChord(item.chord!)}
-                            className="text-xs sm:text-sm font-bold font-mono text-sky-300 bg-sky-500/15 hover:bg-sky-500/30 active:scale-95 px-1.5 py-0.5 rounded-lg border border-sky-500/35 transition-all mb-1 cursor-pointer flex items-center gap-1"
-                            title={`Écouter ${item.chord} à la guitare`}
-                          >
-                            <span>{item.chord}</span>
-                            <Volume2 className="w-3 h-3 text-sky-400/60" />
-                          </button>
-                        ) : (
-                          <span className="h-5" />
-                        )}
-                        {/* Lyric text */}
-                        <span className="text-neutral-100 font-mono whitespace-pre text-base sm:text-lg">
-                          {item.text}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <InlineBracketedChordLine
+                    key={lIdx}
+                    items={line.items}
+                    onPlayChord={handlePlayChord}
+                  />
                 );
               }
 
               // Normal plain text or lyric line
               return (
-                <div key={lIdx} className="text-neutral-300 font-mono whitespace-pre-wrap leading-relaxed py-0.5">
+                <div key={lIdx} className="text-neutral-200 font-mono whitespace-pre-wrap leading-snug">
                   {line.content}
                 </div>
               );
@@ -1934,6 +1992,71 @@ export const SongTabsSheet: React.FC<SongTabsSheetProps> = ({
                   onChange={(e) => setFormRawText(e.target.value)}
                   className="w-full p-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs font-mono text-white placeholder-neutral-600 focus:outline-none focus:border-sky-400 leading-relaxed"
                 />
+              </div>
+
+              {/* YouTube URL & Drive Video Storage */}
+              <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5">
+                    <Video className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Vidéo YouTube / Fichier vidéo Drive (optionnel)</span>
+                  </label>
+                  {formYoutubeUrl && extractYouTubeVideoId(formYoutubeUrl) && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                      ✓ Lien valide
+                    </span>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <Link2 className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    placeholder="https://www.youtube.com/watch?v=..."
+                    value={formYoutubeUrl}
+                    onChange={(e) => setFormYoutubeUrl(e.target.value)}
+                    className="w-full pl-8 pr-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-xs font-semibold cursor-pointer transition-colors">
+                    {isUploadingVideo ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isUploadingVideo
+                        ? 'Envoi vers Google Drive...'
+                        : formDriveVideoFileName
+                        ? 'Remplacer la vidéo Drive'
+                        : 'Importer une vidéo (.mp4/.webm) vers Drive'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,video/*"
+                      onChange={handleUploadLocalVideoToDrive}
+                      disabled={isUploadingVideo}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {formDriveVideoFileName && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 font-mono truncate max-w-[260px]">
+                      <Check className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{formDriveVideoFileName}</span>
+                    </div>
+                  )}
+                </div>
+
+                {videoUploadError && (
+                  <p className="text-[11px] text-rose-300">{videoUploadError}</p>
+                )}
+
+                <p className="text-[10px] text-neutral-500 leading-snug">
+                  Le lien YouTube est synchronisé avec Google Drive et s&apos;ouvre dans le lecteur intégré. Le téléchargement direct depuis YouTube n&apos;est pas pris en charge ; pour conserver une copie vidéo dans votre dossier Drive « Accordia », importez votre propre fichier vidéo ci-dessus.
+                </p>
               </div>
             </div>
 

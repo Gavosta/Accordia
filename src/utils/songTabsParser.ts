@@ -37,6 +37,40 @@ export interface SongData {
   tags?: string[];
   versionType?: string; // e.g. "Accords & Paroles", "Solo", "Intro", "Fingerstyle", "Rythmique", "Autre"
   groupKey?: string;    // Identifier uniting multiple versions/parts of the same song
+  youtubeUrl?: string;  // Linked YouTube video URL (synced with Google Drive)
+  driveVideoFileId?: string;
+  driveVideoFileName?: string;
+  driveVideoWebViewLink?: string;
+}
+
+/**
+ * Safely extract an 11-character YouTube video ID from standard YouTube URLs
+ */
+export function extractYouTubeVideoId(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = parsed.hostname.replace(/^www\.|^m\./, '').toLowerCase();
+
+    let candidate: string | null = null;
+    if (host === 'youtu.be') {
+      candidate = parsed.pathname.split('/').filter(Boolean)[0] || null;
+    } else if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname === '/watch') {
+        candidate = parsed.searchParams.get('v');
+      } else {
+        const match = parsed.pathname.match(/^\/(?:embed|shorts|live|v)\/([A-Za-z0-9_-]{11})/);
+        candidate = match ? match[1] : null;
+      }
+    }
+
+    return candidate && /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
 }
 
 export const CHORD_REGEX = /^[A-G][b#]?(?:m|maj|min|dim|aug|sus[24]?|add[0-9]|maj7|m7|min7|m6|6|7|9|11|13|dim7|°|\+)?(?:\/[A-G][b#]?)?$/;
@@ -81,15 +115,15 @@ export function isChordLine(line: string): boolean {
   return tokens.length <= 2 ? chordCount > 0 : (chordCount / tokens.length >= 0.5);
 }
 
-/**
- * Extract chord tokens with character column index from a chord line
- */
 export function extractChordTokenPositions(chordLine: string): ChordTokenPosition[] {
-  const regex = /\b([A-G][b#]?(?:m|maj|min|dim|aug|sus[24]?|add[0-9]|maj7|m7|min7|m6|6|7|9|11|13|dim7|°|\+)?(?:\/[A-G][b#]?)?)\b/g;
+  const chordSrc = '[A-G][b#]?(?:m|maj|min|dim|aug|sus[24]?|add[0-9]|maj7|m7|min7|m6|6|7|9|11|13|dim7|°|\\+)?(?:\\/[A-G][b#]?)?';
+  const regex = new RegExp(`(?:^|[\\s(\\[])(${chordSrc})(?=$|[\\s,.)\\]])`, 'g');
   const positions: ChordTokenPosition[] = [];
   let m: RegExpExecArray | null;
   while ((m = regex.exec(chordLine)) !== null) {
-    positions.push({ chord: m[1], index: m.index });
+    const chord = m[1];
+    const offset = m[0].indexOf(chord);
+    positions.push({ chord, index: m.index + offset });
   }
   return positions;
 }
@@ -273,12 +307,27 @@ export function parseSongText(rawText: string): SongLine[] {
       const nextLine = i + 1 < rawLines.length ? rawLines[i + 1] : null;
       const chords = extractChordTokenPositions(line);
 
-      // If next line is a lyrics line (not tab, not header, not chord line, not empty)
+      // Keep the chord legend list under "CHORDS" / "ACCORDS" as a standalone chord-line
+      let prevNonEmpty: SongLine | null = null;
+      for (let k = parsedLines.length - 1; k >= 0; k--) {
+        if (parsedLines[k].type !== 'empty') {
+          prevNonEmpty = parsedLines[k];
+          break;
+        }
+      }
+      const followsChordsHeader =
+        prevNonEmpty?.type === 'lyrics-only' &&
+        /^(chords|accords)\s*:?$/i.test((prevNonEmpty.content || '').trim());
+
+      // If next line is a lyrics line (not tab, not header, not chord line, not empty, not CAPO)
+      const isNextCapoOrMeta = nextLine ? /^(capo|tuning|accordage|difficulty|key|tonalit[ée])\b/i.test(nextLine.trim()) : false;
       if (
+        !followsChordsHeader &&
         nextLine && 
         nextLine.trim().length > 0 && 
         !isTabLine(nextLine) && 
         !isChordLine(nextLine) && 
+        !isNextCapoOrMeta &&
         !nextLine.trim().startsWith('[') && 
         !nextLine.trim().startsWith('#')
       ) {
@@ -292,7 +341,7 @@ export function parseSongText(rawText: string): SongLine[] {
         continue;
       }
 
-      // Standalone chord line (e.g. Intro chord progression)
+      // Standalone chord line (e.g. CHORDS legend or Intro chord progression)
       parsedLines.push({
         type: 'chord-line',
         chordLine: line,

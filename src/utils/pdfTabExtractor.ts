@@ -257,13 +257,16 @@ export function guessSongKey(detectedChords: DetectedChordInfo[]): string | unde
  * -> "[G]Mama take this [D]badge off [Em]"
  */
 export function mergeChordAndLyricLines(chordLine: string, lyricLine: string): string {
-  // Find chords with their column start index in chordLine
-  const regex = /\b([A-G][b#]?(?:m|maj|min|dim|aug|sus[24]?|add[0-9]|maj7|m7|min7|m6|6|7|9|11|13|dim7|°|\+)?(?:\/[A-G][b#]?)?)\b/g;
+  // Find chords with their exact column start index in chordLine
+  const chordSrc = '[A-G][b#]?(?:m|maj|min|dim|aug|sus[24]?|add[0-9]|maj7|m7|min7|m6|6|7|9|11|13|dim7|°|\\+)?(?:\\/[A-G][b#]?)?';
+  const regex = new RegExp(`(?:^|[\\s(\\[])(${chordSrc})(?=$|[\\s,.)\\]])`, 'g');
   const chords: { chord: string; index: number }[] = [];
   let m: RegExpExecArray | null;
 
   while ((m = regex.exec(chordLine)) !== null) {
-    chords.push({ chord: m[1], index: m.index });
+    const chord = m[1];
+    const offset = m[0].indexOf(chord);
+    chords.push({ chord, index: m.index + offset });
   }
 
   if (chords.length === 0) return lyricLine;
@@ -363,16 +366,123 @@ async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale = 2.4): 
 }
 
 /**
+ * Clean common Ultimate Guitar / chord-sheet PDF & OCR artifacts:
+ * - Strip trailing UI symbols (e.g. "Born Free Chords by Kid Rock >")
+ * - Restore spacing on squished tunings (e.g. "Tuning: EADGBE" -> "Tuning: E A D G B E")
+ * - Drop diagram box noise immediately under a "CHORDS" / "ACCORDS" heading (e.g. "2fr", "132 21 3", "m 3 2fr T", stray "FROM")
+ * - Collapse 3+ consecutive empty lines to 1 empty line
+ */
+function cleanUltimateGuitarLines(lines: string[]): string[] {
+  const result: string[] = [];
+  let inChordsLegend = false;
+  let seenChordLegendNames = false;
+  let legendBlankCount = 0;
+
+  const isDiagramNoiseLine = (raw: string): boolean => {
+    const t = raw.trim();
+    if (!t) return false;
+    // Never treat real capo/section/lyrics lines as noise
+    if (/^(capo|verse|chorus|couplet|refrain|intro|outro|bridge|solo|pont|pre-chorus)\b/i.test(t)) return false;
+    if (/^\[/.test(t)) return false;
+    // Common chord diagram labels / fingering digits / OCR glitches: "x x", "2fr", "132 21 3 12 342 32 1", "m 3 2fr T", "o o", "FROM"
+    if (/^(?:[xoXO0-9\s|\-—._•●○]+|\d+\s*fr\.?)$/i.test(t)) return true;
+    if (/\b\d+\s*fr\b/i.test(t) && t.length <= 24) return true;
+    // Single/double uppercase stray OCR word from diagram/rule (e.g. "FROM", "G", "T", "E") when right inside legend before CAPO
+    if (/^(?:FROM|UG|GUITAR|TABS?|X|O|T|m|i|l|\|)$/i.test(t)) return true;
+    // Short fragmented tokens with mostly digits/single letters
+    const tokens = t.split(/\s+/).filter(Boolean);
+    if (tokens.length >= 2 && tokens.every(tok => /^[xoXO0-9]{1,3}$|^\d+fr$|^.{1}$/.test(tok))) {
+      return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].replace(/\s+$/, '');
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      if (inChordsLegend) {
+        legendBlankCount++;
+        if (legendBlankCount > 2) {
+          inChordsLegend = false;
+        }
+      }
+      if (result.length > 0 && result[result.length - 1] !== '') {
+        result.push('');
+      }
+      continue;
+    }
+
+    // Strip trailing stray OCR symbols like ">", "›", "»", "©" on header lines (top 6 lines)
+    if (i < 6 && /\s*[>›»©®]\s*$/.test(line) && !trimmed.includes('->')) {
+      line = line.replace(/\s*[>›»©®]+\s*$/, '');
+    }
+
+    // Restore spaces on squished 6-string tuning labels: "Tuning: EADGBE" -> "Tuning: E A D G B E"
+    const tuningMatch = line.match(/^(\s*(?:Tuning|Accordage)\s*:\s*)([A-Ga-g][#b]?){6}\s*$/);
+    if (tuningMatch) {
+      const prefix = tuningMatch[1];
+      const tuningBody = line.slice(prefix.length).trim();
+      const notes = tuningBody.match(/[A-Ga-g][#b]?/g);
+      if (notes && notes.length === 6) {
+        line = `${prefix}${notes.join(' ')}`;
+      }
+    }
+
+    const updatedTrim = line.trim();
+
+    // Enter CHORDS legend zone
+    if (/^(chords|accords)\s*:?$/i.test(updatedTrim)) {
+      inChordsLegend = true;
+      seenChordLegendNames = false;
+      legendBlankCount = 0;
+      result.push(line);
+      continue;
+    }
+
+    if (inChordsLegend) {
+      if (!seenChordLegendNames && isChordLine(updatedTrim)) {
+        seenChordLegendNames = true;
+        legendBlankCount = 0;
+        result.push(line);
+        continue;
+      }
+      if (seenChordLegendNames && isDiagramNoiseLine(updatedTrim)) {
+        continue;
+      }
+      if (/^(capo|verse|chorus|couplet|refrain|intro|outro|bridge|solo|pont)\b/i.test(updatedTrim) || updatedTrim.startsWith('[')) {
+        inChordsLegend = false;
+      } else if (seenChordLegendNames && updatedTrim.split(/\s+/).length >= 4 && !isDiagramNoiseLine(updatedTrim)) {
+        inChordsLegend = false;
+      } else if (seenChordLegendNames && isDiagramNoiseLine(updatedTrim)) {
+        continue;
+      }
+    }
+
+    result.push(line);
+  }
+
+  while (result.length > 0 && result[0] === '') result.shift();
+  while (result.length > 0 && result[result.length - 1] === '') result.pop();
+
+  return result;
+}
+
+/**
  * Shared pipeline converting extracted lines (digital PDF or OCR) into full ExtractedPdfResult
  */
 function buildResultFromRawLines(
-  rawExtractedLines: string[],
-  rawOriginalPageLines: string[],
+  rawExtractedLinesInput: string[],
+  rawOriginalPageLinesInput: string[],
   filename: string,
   pageCount: number,
   ocrUsed: boolean,
   ocrConfidence?: number
 ): ExtractedPdfResult {
+  const rawExtractedLines = cleanUltimateGuitarLines(rawExtractedLinesInput);
+  const rawOriginalPageLines = cleanUltimateGuitarLines(rawOriginalPageLinesInput);
+
   // Detect Metadata: Title, Artist, Key, Capo
   let title = filename;
   let artist = 'Artiste Inconnu';
@@ -383,9 +493,16 @@ function buildResultFromRawLines(
     const line = rawExtractedLines[i].trim();
     if (!line || line.startsWith('# --- Page')) continue;
 
-    const artistMatch = line.match(/(?:by|artiste|artist)\s*[:\-]?\s*([A-Za-z0-9\s&,.'-]+)/i);
-    if (artistMatch) {
-      artist = artistMatch[1].trim();
+    // Ultimate Guitar format: "Born Free Chords by Kid Rock" / "Hotel California Tab by Eagles"
+    const ugMatch = line.match(/^(.+?)\s+(?:chords|tabs?|ukulele|bass|piano|power|official|pro|ver(?:sion)?\s*\d*)\s+by\s+([A-Za-z0-9\s&,.'-]+?)(?:\s*[-–|].*)?$/i);
+    if (ugMatch) {
+      if (title === filename) title = ugMatch[1].trim();
+      if (artist === 'Artiste Inconnu') artist = ugMatch[2].trim();
+    } else {
+      const artistMatch = line.match(/(?:by|artiste|artist)\s*[:\-]?\s*([A-Za-z0-9\s&,.'-]+)/i);
+      if (artistMatch && artist === 'Artiste Inconnu') {
+        artist = artistMatch[1].trim();
+      }
     }
 
     const titleMatch = line.match(/(?:titre|title)\s*[:\-]?\s*([A-Za-z0-9\s&,.'-]+)/i);
@@ -398,8 +515,8 @@ function buildResultFromRawLines(
       detectedKey = keyMatch[1].trim();
     }
 
-    const capoMatch = line.match(/capo(?:\s*fret|\s*frette)?\s*[:\-]?\s*([0-9]+)/i);
-    if (capoMatch) {
+    const capoMatch = line.match(/capo(?:\s*[:\-])?(?:\s*(?:on\s+|fret\s+|frette\s+))?([0-9]+)(?:st|nd|rd|th|[eè]me)?(?:\s*fret|\s*frette)?/i);
+    if (capoMatch && detectedCapo === undefined) {
       detectedCapo = parseInt(capoMatch[1], 10);
     }
   }
@@ -599,23 +716,28 @@ export async function extractTabsFromPdf(
           directLines.push(curDirect);
         }
 
-        // Spatial layout extraction with robust Y-clustering
+        // Spatial layout extraction with dynamic char width, left-margin indentation & blank line preservation
         interface TextItemPos {
           str: string;
           x: number;
           y: number;
           width: number;
+          fontSize: number;
         }
 
         const items: TextItemPos[] = [];
         for (const item of textContent.items) {
           if ('str' in item && typeof item.str === 'string') {
             const str = item.str;
-            if (str.length === 0) continue;
+            // Skip whitespace-only items: PDF.js often emits a single " " item whose width
+            // spans multiple columns (e.g. between chords "Bm   G   D             A"),
+            // which otherwise collapses all gaps down to 1 space.
+            if (str.trim().length === 0) continue;
             const transform = item.transform;
             const x = transform[4];
             const y = transform[5];
-            items.push({ str, x, y, width: item.width || (str.length * 6) });
+            const fontSize = Math.hypot(transform[0], transform[1]) || item.height || 10;
+            items.push({ str, x, y, width: item.width || (str.length * fontSize * 0.58), fontSize });
           }
         }
 
@@ -624,6 +746,9 @@ export async function extractTabsFromPdf(
         interface LineGroup {
           items: TextItemPos[];
           totalY: number;
+          avgY: number;
+          startX: number;
+          avgFontSize: number;
         }
         const lineGroups: LineGroup[] = [];
         const Y_TOLERANCE = 3.8;
@@ -631,46 +756,111 @@ export async function extractTabsFromPdf(
         for (const item of items) {
           let placed = false;
           for (const group of lineGroups) {
-            const avgY = group.totalY / group.items.length;
-            if (Math.abs(avgY - item.y) <= Y_TOLERANCE) {
+            if (Math.abs(group.avgY - item.y) <= Y_TOLERANCE) {
               group.items.push(item);
               group.totalY += item.y;
+              group.avgY = group.totalY / group.items.length;
               placed = true;
               break;
             }
           }
           if (!placed) {
-            lineGroups.push({ items: [item], totalY: item.y });
+            lineGroups.push({ items: [item], totalY: item.y, avgY: item.y, startX: item.x, avgFontSize: item.fontSize });
           }
         }
 
-        lineGroups.sort((a, b) => (b.totalY / b.items.length) - (a.totalY / a.items.length));
+        lineGroups.sort((a, b) => b.avgY - a.avgY);
+
+        // Compute dynamic monospace character width & page left margin
+        const charWidths: number[] = [];
+        const nonEmptyLineStartXs: number[] = [];
+        const lineDeltas: number[] = [];
+
+        for (let gi = 0; gi < lineGroups.length; gi++) {
+          const group = lineGroups[gi];
+          group.items.sort((a, b) => a.x - b.x);
+          group.startX = group.items[0]?.x ?? 0;
+          group.avgFontSize = group.items.reduce((s, it) => s + it.fontSize, 0) / Math.max(1, group.items.length);
+          const textJoined = group.items.map(it => it.str).join('').trim();
+          if (textJoined.length > 0) {
+            nonEmptyLineStartXs.push(group.startX);
+          }
+          for (const it of group.items) {
+            const len = it.str.length;
+            if (len >= 3 && it.width > 0) {
+              const cw = it.width / len;
+              if (cw >= 2.5 && cw <= 14) {
+                charWidths.push(cw);
+              }
+            }
+          }
+          if (gi > 0) {
+            const dy = lineGroups[gi - 1].avgY - group.avgY;
+            if (dy >= 6 && dy <= 28) {
+              lineDeltas.push(dy);
+            }
+          }
+        }
+
+        charWidths.sort((a, b) => a - b);
+        const medianCharWidth = charWidths.length > 0
+          ? charWidths[Math.floor(charWidths.length / 2)]
+          : 6.0;
+
+        nonEmptyLineStartXs.sort((a, b) => a - b);
+        const pageLeftX = nonEmptyLineStartXs.length > 0
+          ? nonEmptyLineStartXs[Math.floor(nonEmptyLineStartXs.length * 0.05)]
+          : 0;
+
+        lineDeltas.sort((a, b) => a - b);
+        const medianLineDelta = lineDeltas.length > 0
+          ? lineDeltas[Math.floor(lineDeltas.length / 2)]
+          : 13.5;
 
         const spatialLines: string[] = [];
+        let prevGroupAvgY: number | null = null;
+
         for (const group of lineGroups) {
-          group.items.sort((a, b) => a.x - b.x);
+          // Skip blank item-only groups
+          if (!group.items.some(it => it.str.trim().length > 0)) continue;
+
+          // Preserve real vertical paragraph breaks (blank lines between verses/sections)
+          if (prevGroupAvgY !== null) {
+            const gapY = prevGroupAvgY - group.avgY;
+            if (gapY > Math.max(medianLineDelta * 1.55, group.avgFontSize * 1.9)) {
+              spatialLines.push('');
+            }
+          }
 
           let lineStr = '';
-          let prevEndX = 0;
+          const firstItem = group.items[0];
+          const indentGap = firstItem.x - pageLeftX;
+          if (indentGap > medianCharWidth * 0.65) {
+            const leadingSpaces = Math.min(Math.round(indentGap / medianCharWidth), 60);
+            lineStr += ' '.repeat(leadingSpaces);
+          }
 
-          for (const item of group.items) {
-            if (prevEndX > 0) {
+          let prevEndX = firstItem.x;
+          for (let ii = 0; ii < group.items.length; ii++) {
+            const item = group.items[ii];
+            if (ii > 0) {
               const gap = item.x - prevEndX;
-              if (gap > 3.5) {
-                const spaces = Math.min(Math.max(Math.round(gap / 6), 1), 60);
+              if (gap > medianCharWidth * 0.35) {
+                const spaces = Math.min(Math.max(Math.round(gap / medianCharWidth), 1), 60);
                 lineStr += ' '.repeat(spaces);
               }
             }
             lineStr += item.str;
-            prevEndX = item.x + item.width;
+            prevEndX = Math.max(prevEndX, item.x + item.width);
           }
 
           if (lineStr.trim().length > 0) {
-            spatialLines.push(lineStr);
+            spatialLines.push(lineStr.replace(/\s+$/, ''));
+            prevGroupAvgY = group.avgY;
           }
         }
 
-        chosenLines = spatialLines.length >= directLines.length ? spatialLines : directLines;
+        chosenLines = spatialLines.length > 0 ? spatialLines : directLines;
       }
 
       // Check if digital extraction yielded enough text; otherwise automatically run OCR!

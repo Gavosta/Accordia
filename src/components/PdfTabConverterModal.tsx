@@ -17,7 +17,9 @@ import {
   Layers,
   ArrowRight,
   Volume2,
-  ScanText
+  ScanText,
+  Video,
+  Link2
 } from 'lucide-react';
 import { 
   extractTabsFromPdf, 
@@ -32,9 +34,15 @@ import {
   detectVersionType 
 } from '../utils/songGrouping';
 import { PdfChordDiagramMini } from './PdfChordDiagramMini';
+import {
+  AlignedChordsAboveLyrics,
+  AlignedChordLine,
+  InlineBracketedChordLine,
+  isChordsLegendHeader
+} from './AlignedChordSheetLine';
 import { toneGenerator } from '../utils/audioToneGenerator';
 import { tunerDatabase } from '../utils/tunerDatabase';
-import { SongData, parseSongText } from '../utils/songTabsParser';
+import { SongData, parseSongText, extractYouTubeVideoId } from '../utils/songTabsParser';
 import { NoteName } from '../types/tuner';
 import { NOTE_NAMES } from '../utils/temperaments';
 
@@ -79,6 +87,7 @@ export const PdfTabConverterModal: React.FC<PdfTabConverterModalProps> = ({
   const [artist, setArtist] = useState('');
   const [key, setKey] = useState('');
   const [capo, setCapo] = useState<number>(0);
+  const [youtubeUrl, setYoutubeUrl] = useState('');
   const [convertedText, setConvertedText] = useState('');
 
   // Version grouping state
@@ -398,6 +407,7 @@ startxref
       artist: artist.trim() || (parentSong?.artist || 'Artiste Inconnu'),
       key: key.trim() || undefined,
       capo: capo || 0,
+      youtubeUrl: youtubeUrl.trim() || undefined,
       rawText: convertedText.trim(),
       scrollSpeed: 2,
       isCustom: true,
@@ -716,6 +726,29 @@ startxref
                   </div>
                 </div>
 
+                {/* Optional YouTube URL */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-neutral-400 flex items-center gap-1.5">
+                      <Video className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Lien vidéo YouTube (optionnel — synchronisé avec Drive)</span>
+                    </label>
+                    {youtubeUrl && extractYouTubeVideoId(youtubeUrl) && (
+                      <span className="text-[10px] text-emerald-300 font-mono">✓ Lien valide</span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Link2 className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={youtubeUrl}
+                      onChange={(e) => setYoutubeUrl(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="w-full pl-8 pr-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-rose-400"
+                    />
+                  </div>
+                </div>
+
                 {/* Version & Grouping Strip */}
                 <div className="pt-2 border-t border-neutral-800/80 space-y-2">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -942,115 +975,87 @@ startxref
                   </div>
 
                   {/* Rendered Live Sheet Area */}
-                  <div className="p-4 sm:p-6 rounded-2xl bg-[#0c0c0f] border border-neutral-800/90 max-h-[460px] overflow-y-auto space-y-2 select-text font-mono">
-                    {parseSongText(convertedText).map((line, lIdx) => {
-                      if (line.type === 'empty') {
-                        return <div key={lIdx} className="h-3" />;
-                      }
+                  <div className="p-4 sm:p-6 rounded-2xl bg-[#0c0c0f] border border-neutral-800/90 max-h-[460px] overflow-y-auto space-y-0.5 select-text font-mono text-xs sm:text-sm leading-snug">
+                    {(() => {
+                      const previewLines = parseSongText(convertedText);
+                      return previewLines.map((line, lIdx) => {
+                        if (line.type === 'empty') {
+                          return <div key={lIdx} className="h-3" />;
+                        }
 
-                      if (line.type === 'section-header') {
-                        return (
-                          <div key={lIdx} className="pt-3 pb-1">
-                            <span className="text-xs font-sans font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/30 inline-flex items-center gap-1.5">
-                              <Music className="w-3 h-3 text-amber-400" />
-                              <span>{line.content}</span>
-                            </span>
-                          </div>
-                        );
-                      }
-
-                      if (line.type === 'tab-block' && line.tabLines) {
-                        return (
-                          <div key={lIdx} className="my-2.5 p-3 rounded-2xl bg-[#131317] border border-amber-500/30">
-                            <div className="text-[10px] uppercase font-bold text-amber-400 mb-1.5 font-mono">
-                              🎸 Tablature Guitare ({line.tabLines.filter(Boolean).length} cordes)
+                        if (line.type === 'section-header') {
+                          return (
+                            <div key={lIdx} className="pt-3 pb-1">
+                              <span className="text-xs font-sans font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/30 inline-flex items-center gap-1.5">
+                                <Music className="w-3 h-3 text-amber-400" />
+                                <span>{line.content}</span>
+                              </span>
                             </div>
-                            <div className="overflow-x-auto whitespace-pre font-mono text-xs sm:text-sm text-amber-300 font-semibold leading-relaxed">
-                              {line.tabLines.join('\n')}
-                            </div>
-                          </div>
-                        );
-                      }
+                          );
+                        }
 
-                      if (line.type === 'chords-above-lyrics') {
-                        return (
-                          <div key={lIdx} className="my-2 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {line.chords?.map((c, cIdx) => (
-                                <button
-                                  key={cIdx}
-                                  type="button"
-                                  onClick={() => handlePlayChord(c.chord)}
-                                  className="text-xs font-mono font-bold text-sky-300 bg-sky-500/20 hover:bg-sky-500/35 px-2 py-0.5 rounded-lg border border-sky-500/35 transition-all cursor-pointer flex items-center gap-1"
-                                  title={`Écouter ${c.chord}`}
-                                >
-                                  <span>{c.chord}</span>
-                                  <Volume2 className="w-3 h-3 text-sky-400/70" />
-                                </button>
-                              ))}
-                            </div>
-                            <div className="text-white font-mono text-sm sm:text-base leading-relaxed">
-                              {line.lyricLine}
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      if (line.type === 'chord-line') {
-                        return (
-                          <div key={lIdx} className="my-1.5 p-2 rounded-xl bg-sky-950/20 border border-sky-500/25 flex flex-wrap items-center gap-1.5">
-                            <span className="text-[10px] font-mono text-sky-400 font-bold uppercase mr-1">
-                              Accords :
-                            </span>
-                            {line.chords?.map((c, cIdx) => (
-                              <button
-                                key={cIdx}
-                                type="button"
-                                onClick={() => handlePlayChord(c.chord)}
-                                className="text-xs font-mono font-bold text-sky-300 bg-sky-500/20 hover:bg-sky-500/35 px-2 py-0.5 rounded-lg border border-sky-500/35 transition-all cursor-pointer flex items-center gap-1"
-                                title={`Écouter ${c.chord}`}
-                              >
-                                <span>{c.chord}</span>
-                                <Volume2 className="w-3 h-3 text-sky-400/70" />
-                              </button>
-                            ))}
-                          </div>
-                        );
-                      }
-
-                      if (line.type === 'chords-and-lyrics') {
-                        return (
-                          <div key={lIdx} className="flex flex-wrap items-end gap-x-2 gap-y-1 my-1">
-                            {line.items?.map((item, iIdx) => (
-                              <div key={iIdx} className="inline-flex flex-col items-start leading-none">
-                                {item.chord ? (
-                                  <button
-                                    key={iIdx}
-                                    type="button"
-                                    onClick={() => handlePlayChord(item.chord!)}
-                                    className="text-xs font-mono font-bold text-sky-300 bg-sky-500/20 hover:bg-sky-500/35 px-1.5 py-0.5 rounded-lg border border-sky-500/35 transition-all mb-1 cursor-pointer flex items-center gap-1"
-                                  >
-                                    <span>{item.chord}</span>
-                                    <Volume2 className="w-2.5 h-2.5 text-sky-400/70" />
-                                  </button>
-                                ) : (
-                                  <span className="h-4" />
-                                )}
-                                <span className="text-white font-mono whitespace-pre text-sm sm:text-base">
-                                  {item.text}
-                                </span>
+                        if (line.type === 'tab-block' && line.tabLines) {
+                          return (
+                            <div key={lIdx} className="my-2.5 p-3 rounded-2xl bg-[#131317] border border-amber-500/30">
+                              <div className="text-[10px] uppercase font-bold text-amber-400 mb-1.5 font-mono">
+                                🎸 Tablature Guitare ({line.tabLines.filter(Boolean).length} cordes)
                               </div>
-                            ))}
+                              <div className="overflow-x-auto whitespace-pre font-mono text-xs sm:text-sm text-amber-300 font-semibold leading-relaxed">
+                                {line.tabLines.join('\n')}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        if (line.type === 'chords-above-lyrics') {
+                          return (
+                            <AlignedChordsAboveLyrics
+                              key={lIdx}
+                              chords={line.chords}
+                              chordLine={line.chordLine}
+                              lyricLine={line.lyricLine}
+                              onPlayChord={handlePlayChord}
+                              compact
+                            />
+                          );
+                        }
+
+                        if (line.type === 'chord-line') {
+                          let prevNonEmpty = null;
+                          for (let k = lIdx - 1; k >= 0; k--) {
+                            if (previewLines[k].type !== 'empty') {
+                              prevNonEmpty = previewLines[k];
+                              break;
+                            }
+                          }
+                          return (
+                            <AlignedChordLine
+                              key={lIdx}
+                              chords={line.chords}
+                              chordLine={line.chordLine}
+                              onPlayChord={handlePlayChord}
+                              showDiagrams={isChordsLegendHeader(prevNonEmpty)}
+                            />
+                          );
+                        }
+
+                        if (line.type === 'chords-and-lyrics') {
+                          return (
+                            <InlineBracketedChordLine
+                              key={lIdx}
+                              items={line.items}
+                              onPlayChord={handlePlayChord}
+                            />
+                          );
+                        }
+
+                        return (
+                          <div key={lIdx} className="text-neutral-200 font-mono whitespace-pre-wrap leading-snug">
+                            {line.content}
                           </div>
                         );
-                      }
-
-                      return (
-                        <div key={lIdx} className="text-neutral-200 font-mono text-xs sm:text-sm leading-relaxed py-0.5">
-                          {line.content}
-                        </div>
-                      );
-                    })}
+                      });
+                    })()}
                   </div>
 
                   {/* Direct bottom import action bar */}

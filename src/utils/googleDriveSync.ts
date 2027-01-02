@@ -828,6 +828,14 @@ export async function listUserDriveFiles(options?: {
   for (const f of rawFiles) {
     const iconType = classifyDriveFile(f.name, f.mimeType);
     if (!iconType) continue;
+    // Exclude JSON backup files belonging to other apps sharing the same OAuth project (e.g. kinetik-*)
+    if (iconType === 'json') {
+      const isInAccordiaFolder = Boolean(accordiaFolder && f.parents?.includes(accordiaFolder.id));
+      const lower = f.name.toLowerCase();
+      if (!isInAccordiaFolder && !lower.includes('accordia') && !lower.includes('accordeur')) {
+        continue;
+      }
+    }
     compatible.push({ ...f, iconType });
   }
 
@@ -840,12 +848,13 @@ export async function listUserDriveFiles(options?: {
 function parseSongMetadataFromText(
   rawText: string,
   fallbackFileName: string
-): { title: string; artist: string; key?: string; capo?: number; body: string } {
+): { title: string; artist: string; key?: string; capo?: number; youtubeUrl?: string; body: string } {
   const baseName = fallbackFileName.replace(/\.(txt|tab|cho|chopro|chordpro|crd|pro|md|lyrics|lrc|pdf)$/i, '').replace(/_/g, ' ').trim();
   let title = baseName || 'Morceau importé';
   let artist = 'Importé depuis Google Drive';
   let key: string | undefined;
   let capo: number | undefined;
+  let youtubeUrl: string | undefined;
 
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const bodyLines: string[] = [];
@@ -885,6 +894,7 @@ function parseSongMetadataFromText(
         const artistMatch = trimmed.match(/^#\s*(?:Artiste|Artist)\s*:\s*(.+)$/i);
         const keyMatch = trimmed.match(/^#\s*(?:Tonalit[ée]|Key)\s*:\s*(.+)$/i);
         const capoMatch = trimmed.match(/^#\s*(?:Capodastre|Capo)\s*:\s*(\d+)/i);
+        const youtubeMatch = trimmed.match(/^#\s*YouTube\s*:\s*(https?:\/\/\S+)/i);
         if (artistMatch) {
           artist = artistMatch[1].trim();
           continue;
@@ -896,6 +906,10 @@ function parseSongMetadataFromText(
         }
         if (capoMatch) {
           capo = parseInt(capoMatch[1], 10) || 0;
+          continue;
+        }
+        if (youtubeMatch) {
+          youtubeUrl = youtubeMatch[1].trim();
           continue;
         }
         const titleMatch = trimmed.match(/^#\s*(?:Titre|Title)\s*:\s*(.+)$/i) || trimmed.match(/^#\s+(.+)$/);
@@ -925,6 +939,7 @@ function parseSongMetadataFromText(
     artist,
     key,
     capo,
+    youtubeUrl,
     body: bodyLines.join('\n').trim() || rawText.trim()
   };
 }
@@ -954,6 +969,7 @@ export async function importDriveFileIntoLocal(
       artist: parsed.artist,
       key: parsed.key,
       capo: parsed.capo || 0,
+      youtubeUrl: parsed.youtubeUrl,
       rawText: parsed.body,
       isCustom: true,
       tags: ['Google Drive', 'Google Docs']
@@ -1098,6 +1114,7 @@ export async function importDriveFileIntoLocal(
     artist: parsed.artist,
     key: parsed.key,
     capo: parsed.capo || 0,
+    youtubeUrl: parsed.youtubeUrl,
     rawText: parsed.body,
     isCustom: true,
     tags: ['Google Drive']
@@ -1117,7 +1134,8 @@ function formatSongAsExportText(song: SongData): string {
     `# Artiste: ${song.artist}`,
     `# Tonalité: ${song.key || 'N/C'}`,
     `# Capodastre: ${song.capo || 0}`,
-    song.versionType ? `# Version: ${song.versionType}` : ''
+    song.versionType ? `# Version: ${song.versionType}` : '',
+    song.youtubeUrl ? `# YouTube: ${song.youtubeUrl}` : ''
   ]
     .filter(Boolean)
     .join('\n');
@@ -1211,7 +1229,7 @@ export async function exportLibraryJsonToDriveFolder(
   const folder = await findOrCreateAccordiaFolder(token);
   const backupJson = tunerDatabase.exportFullBackup();
   const songsCount = tunerDatabase.getSongs().length;
-  const fileName = `accordia-bibliotheque-${new Date().toISOString().slice(0, 10)}.json`;
+  const fileName = 'accordia-bibliotheque.json';
   const file = await upsertFileInFolder(
     folder.id,
     fileName,
@@ -1220,4 +1238,44 @@ export async function exportLibraryJsonToDriveFolder(
     token
   );
   return { file, folderName: folder.name, folderLink: folder.webViewLink, songsCount };
+}
+
+/**
+ * Upload a user-owned local video file (.mp4, .webm, .mov, etc.) into the visible "Accordia" folder on Google Drive
+ */
+export async function uploadVideoFileToDriveFolder(
+  file: File,
+  songTitle?: string,
+  tokenOverride?: string
+): Promise<{ id: string; name: string; webViewLink?: string; folderName: string }> {
+  const token = await ensureFreshToken(tokenOverride);
+  const folder = await findOrCreateAccordiaFolder(token);
+  const safePrefix = songTitle
+    ? songTitle.replace(/[<>:"/\\|?*]+/g, '').trim().replace(/\s+/g, '_') + '_'
+    : '';
+  const safeFileName = `${safePrefix}${file.name.replace(/[<>:"/\\|?*]+/g, '').trim()}`;
+
+  const metadata = {
+    name: safeFileName,
+    parents: [folder.id],
+    mimeType: file.type || 'video/mp4'
+  };
+
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+  form.append('file', file);
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form
+    }
+  );
+  if (!res.ok) {
+    handleDriveResponseError(res.status, await res.text(), 'envoyer cette vidéo sur Google Drive');
+  }
+  const uploaded = (await res.json()) as { id: string; name: string; webViewLink?: string };
+  return { ...uploaded, folderName: folder.name };
 }
